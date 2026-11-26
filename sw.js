@@ -1,4 +1,4 @@
-const CACHE_NAME = 'aero-festas-v3.31.0';
+const CACHE_NAME = 'aero-festas-v3.31.1';
 const ASSETS_TO_CACHE = [
     '/',
     '/index.html',
@@ -116,7 +116,7 @@ self.addEventListener('fetch', (event) => {
         url.protocol === 'chrome-extension:' ||
         url.protocol === 'ws:' ||
         url.protocol === 'wss:' ||
-        !url.origin.includes('agenda-aero-festas.web.app')) {
+        !(url.origin.includes('aerofestas.web.app') || url.origin.includes('agenda-aero-festas.web.app'))) {
         // Deixa passar direto para a rede, sem interceptar
         return;
     }

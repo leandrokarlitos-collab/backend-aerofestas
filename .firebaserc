@@ -1,5 +1,16 @@
 {
   "projects": {
     "default": "agenda-aero-festas"
-  }
+  },
+  "targets": {
+    "agenda-aero-festas": {
+      "hosting": {
+        "main": [
+          "aerofestas",
+          "agenda-aero-festas"
+        ]
+      }
+    }
+  },
+  "etags": {}
 }

@@ -85,7 +85,7 @@
   import { API_BASE_URL } from './js/api.js';
 
   const slug = new URLSearchParams(location.search).get('slug') || 'jardins-florenca';
-  const PUBLIC_BASE = 'https://agenda-aero-festas.web.app';
+  const PUBLIC_BASE = 'https://aerofestas.web.app';
   document.getElementById('slugLabel').textContent = slug;
   document.getElementById('openProposta').href = `${PUBLIC_BASE}/p/${slug}`;
 

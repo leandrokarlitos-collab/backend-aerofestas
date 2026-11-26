@@ -7,7 +7,7 @@ const prisma = require('../prisma/client');
 
 // Sem fallback: o server.js aborta na inicialização se JWT_SECRET não existir.
 const JWT_SECRET = process.env.JWT_SECRET;
-const FRONTEND_URL = 'https://agenda-aero-festas.web.app';
+const FRONTEND_URL = 'https://aerofestas.web.app';
 
 // --- CONFIGURAÇÃO DO GMAIL ---
 const transporter = nodemailer.createTransport({

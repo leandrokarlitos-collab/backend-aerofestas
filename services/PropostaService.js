@@ -463,7 +463,7 @@ async function getPublicProposta(slug) {
     }).catch(err => console.error('[Proposta] Falha ao registrar view:', err));
 
     // URL pública canônica (preferencialmente o rewrite curto /p/<slug>)
-    const baseUrl = process.env.PUBLIC_BASE_URL || 'https://agenda-aero-festas.web.app';
+    const baseUrl = process.env.PUBLIC_BASE_URL || 'https://aerofestas.web.app';
     const publicUrl = `${baseUrl}/p/${proposta.slug}`;
 
     return mergeWithTemplate(proposta, publicUrl);
