@@ -8,7 +8,7 @@ const API_BASE_URL = "https://backend-aerofestas-production.up.railway.app";
 
 // Verifica token ao carregar
 (async function () {
-    const publicPages = ['login.html', 'register.html', 'confirm-email.html', 'forgot-password.html', 'reset-password.html'];
+    const publicPages = ['index.html', 'contato.html', 'login.html', 'register.html', 'confirm-email.html', 'forgot-password.html', 'reset-password.html'];
     const publicPathPrefixes = ['/propostas/', '/p/'];
     const path = window.location.pathname;
     const currentPage = path.split('/').pop() || 'index.html';

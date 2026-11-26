@@ -1,7 +1,9 @@
-const CACHE_NAME = 'aero-festas-v3.30.2';
+const CACHE_NAME = 'aero-festas-v3.31.0';
 const ASSETS_TO_CACHE = [
     '/',
     '/index.html',
+    '/css/landing.css',
+    '/js/landing.js',
     '/login.html',
     '/Dashboard.html',
     '/Sistema%20de%20CRM.html',
