@@ -55,6 +55,8 @@ app.use(helmet());
 // CORS restrito às origens do sistema. Requisições sem header Origin
 // (curl, webhooks, healthchecks) não são bloqueadas por CORS por definição.
 const ALLOWED_ORIGINS = [
+    'https://aerofestaseeventos.com.br',
+    'https://www.aerofestaseeventos.com.br',
     'https://aerofestas.web.app',
     'https://aerofestas.firebaseapp.com',
     'https://agenda-aero-festas.web.app',
