@@ -1,11 +1,17 @@
 {
     "hosting": {
-        "target": "main",
+        "site": "aerofestas",
         "public": ".",
         "ignore": [
             "firebase.json",
             "**/.*",
             "**/node_modules/**",
+            ".git/**",
+            ".claude/**",
+            ".codex-artifacts/**",
+            ".cursor/**",
+            ".firebase/**",
+            ".github/**",
             ".env",
             "server.js",
             "prisma/**",
@@ -18,6 +24,9 @@
             "docs/**",
             "output/**",
             "tmp/**",
+            "utils/**",
+            "email-templates/**",
+            "example/**",
             "GEMINI.md",
             "package.json",
             "package-lock.json",
