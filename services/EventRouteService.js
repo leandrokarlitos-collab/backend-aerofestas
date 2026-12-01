@@ -110,6 +110,8 @@ const ROUTE_INCLUDE = {
             endDate: true,
             startTime: true,
             endTime: true,
+            timeSlots: true,
+            dateOverrides: true,
             departureAt: true,
             availableAt: true,
             clientName: true,

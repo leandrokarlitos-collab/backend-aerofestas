@@ -246,12 +246,23 @@
                     <p id="event-days-hint" class="text-[10px] text-gray-500 mt-1.5"></p>
                 </div>
                 <div class="bg-indigo-50/70 p-3 rounded-xl">
-                    <label class="text-[10px] font-bold text-indigo-500 uppercase tracking-wide block mb-1">Horário</label>
+                    <div class="flex items-center justify-between gap-2 mb-1">
+                        <label class="text-[10px] font-bold text-indigo-500 uppercase tracking-wide block">Horário</label>
+                        <button type="button" id="add-time-slot-btn"
+                            class="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-1 py-0.5">
+                            <i class="fa-solid fa-plus-circle"></i> Outro horário
+                        </button>
+                    </div>
                     <div class="flex items-center gap-1">
                         <input type="time" id="event-start" class="form-input w-full px-2 py-1.5 rounded-md bg-white text-sm font-semibold" style="min-height: 44px">
                         <span class="text-gray-400">–</span>
                         <input type="time" id="event-end" class="form-input w-full px-2 py-1.5 rounded-md bg-white text-sm font-semibold" style="min-height: 44px">
                     </div>
+                    <div id="event-extra-time-slots" class="mt-2 space-y-2"></div>
+                    <p id="event-staggered-note" class="hidden text-[10px] text-indigo-700 font-medium mt-1.5">
+                        <i class="fa-solid fa-layer-group mr-1"></i>Horário escalonado (vários turnos no dia).
+                    </p>
+                    <p id="event-time-error" class="hidden text-[11px] font-semibold text-red-600 mt-1.5"></p>
                 </div>
             </div>
 
@@ -608,6 +619,8 @@
             originalActiveDays: 1,  // nº de dias realmente contratados (já sem os dias excluídos)
             originalStart: null,
             originalEnd: null,
+            originalSlots: [],   // blocos de horário combinados pela equipe (escalonado ou único)
+            dayTimeOverrides: null, // overrides de horário por dia (multi-dia), somente leitura para o contrato
             excludedDates: [],   // dias que a equipe removeu do intervalo (o cliente não edita)
             subtotal: 0,
             discountType: null,
@@ -815,25 +828,208 @@
         ];
         function numeroPorExtenso(n) { return NUMEROS_EXTENSO[n] || String(n); }
 
+        // ===== Helpers de horários escalonados (link público) =====
+        const TIME_HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+        function parseTimeSlotsRaw(value, fallbackStart, fallbackEnd) {
+            let raw = value;
+            if (typeof raw === 'string') {
+                try { raw = JSON.parse(raw); } catch (_) { raw = null; }
+            }
+            if (Array.isArray(raw)) {
+                const valid = raw
+                    .map(s => ({
+                        startTime: typeof s?.startTime === 'string' ? s.startTime.trim() : '',
+                        endTime: typeof s?.endTime === 'string' ? s.endTime.trim() : ''
+                    }))
+                    .filter(s => s.startTime || s.endTime);
+                if (valid.length) return valid;
+            }
+            if (fallbackStart || fallbackEnd) {
+                return [{ startTime: fallbackStart || '', endTime: fallbackEnd || '' }];
+            }
+            return [];
+        }
+
+        function formatSlotsShort(slots) {
+            const valid = (slots || []).filter(s => s && (s.startTime || s.endTime));
+            if (!valid.length) return '';
+            return valid.map(s => `${s.startTime || '—'} às ${s.endTime || '—'}`).join(' · ');
+        }
+
+        function formatSlotsContract(slots) {
+            const valid = (slots || []).filter(s => s && (s.startTime || s.endTime));
+            if (!valid.length) return '';
+            const parts = valid.map(s => `das ${s.startTime || NAO_DECLARADO} às ${s.endTime || NAO_DECLARADO}`);
+            if (parts.length === 1) return parts[0];
+            if (parts.length === 2) return `${parts[0]} e ${parts[1]}`;
+            return `${parts.slice(0, -1).join(', ')} e ${parts[parts.length - 1]}`;
+        }
+
+        function slotsSignature(slots) {
+            return (slots || [])
+                .filter(s => s && (s.startTime || s.endTime))
+                .map(s => `${s.startTime || ''}-${s.endTime || ''}`)
+                .sort()
+                .join('|');
+        }
+
+        function readClientTimeSlots() {
+            const raw = [{
+                startTime: ($('event-start')?.value || '').trim(),
+                endTime: ($('event-end')?.value || '').trim()
+            }];
+            const extraWrap = $('event-extra-time-slots');
+            if (extraWrap) {
+                extraWrap.querySelectorAll('.client-extra-slot-row').forEach(row => {
+                    raw.push({
+                        startTime: (row.querySelector('.client-slot-start')?.value || '').trim(),
+                        endTime: (row.querySelector('.client-slot-end')?.value || '').trim()
+                    });
+                });
+            }
+            const filled = raw.filter(s => s.startTime || s.endTime);
+            if (!filled.length) {
+                return { slots: [], startTime: null, endTime: null, timeSlots: null, isStaggered: false, error: null };
+            }
+            for (let i = 0; i < filled.length; i++) {
+                const { startTime, endTime } = filled[i];
+                if (!startTime || !endTime) {
+                    return { slots: filled, startTime: null, endTime: null, timeSlots: null, isStaggered: filled.length > 1, error: `Preencha o início e o término do ${i + 1}º horário.` };
+                }
+                if (!TIME_HHMM_RE.test(startTime) || !TIME_HHMM_RE.test(endTime)) {
+                    return { slots: filled, startTime: null, endTime: null, timeSlots: null, isStaggered: filled.length > 1, error: `Horário inválido no ${i + 1}º período.` };
+                }
+                if (endTime <= startTime) {
+                    return { slots: filled, startTime: null, endTime: null, timeSlots: null, isStaggered: filled.length > 1, error: `O término do ${i + 1}º horário deve ser depois do início.` };
+                }
+            }
+            const sorted = filled.slice().sort((a, b) => a.startTime.localeCompare(b.startTime) || a.endTime.localeCompare(b.endTime));
+            for (let i = 1; i < sorted.length; i++) {
+                if (sorted[i].startTime < sorted[i - 1].endTime) {
+                    return {
+                        slots: sorted,
+                        startTime: sorted[0].startTime,
+                        endTime: sorted[sorted.length - 1].endTime,
+                        timeSlots: null,
+                        isStaggered: true,
+                        error: `Os horários (${sorted[i - 1].startTime}–${sorted[i - 1].endTime} e ${sorted[i].startTime}–${sorted[i].endTime}) não podem se sobrepor.`
+                    };
+                }
+            }
+            return {
+                slots: sorted,
+                startTime: sorted[0].startTime,
+                endTime: sorted[sorted.length - 1].endTime,
+                timeSlots: sorted.length > 1 ? JSON.stringify(sorted) : null,
+                isStaggered: sorted.length > 1,
+                error: null
+            };
+        }
+
+        function refreshClientStaggeredUI() {
+            const extraWrap = $('event-extra-time-slots');
+            const rows = extraWrap ? Array.from(extraWrap.querySelectorAll('.client-extra-slot-row')) : [];
+            $('event-staggered-note')?.classList.toggle('hidden', rows.length === 0);
+            const parsed = readClientTimeSlots();
+            const errEl = $('event-time-error');
+            if (errEl) {
+                if (parsed.error) {
+                    errEl.textContent = parsed.error;
+                    errEl.classList.remove('hidden');
+                } else {
+                    errEl.textContent = '';
+                    errEl.classList.add('hidden');
+                }
+            }
+        }
+
+        function onScheduleChanged() {
+            refreshMultiDayUI();
+            refreshClientStaggeredUI();
+            renderScheduleChangeWarning();
+            debouncedCheck();
+        }
+
+        function addClientTimeSlotRow(startVal = '', endVal = '', triggerChange = true) {
+            const extraWrap = $('event-extra-time-slots');
+            if (!extraWrap) return;
+            const row = document.createElement('div');
+            row.className = 'client-extra-slot-row flex items-center gap-1';
+            row.innerHTML = `
+                <input type="time" class="client-slot-start form-input w-full px-2 py-1.5 rounded-md bg-white text-sm font-semibold" style="min-height: 44px" value="${startVal || ''}">
+                <span class="text-gray-400">–</span>
+                <input type="time" class="client-slot-end form-input w-full px-2 py-1.5 rounded-md bg-white text-sm font-semibold" style="min-height: 44px" value="${endVal || ''}">
+                <button type="button" class="remove-client-slot-btn shrink-0 w-9 h-11 rounded-md text-red-500 hover:bg-red-50 flex items-center justify-center" title="Remover horário" aria-label="Remover horário">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            `;
+            row.querySelectorAll('input').forEach(inp => {
+                inp.addEventListener('change', () => {
+                    onScheduleChanged();
+                    if (typeof markDirty === 'function') markDirty();
+                });
+                inp.addEventListener('input', () => {
+                    if (typeof markDirty === 'function') markDirty();
+                });
+            });
+            row.querySelector('.remove-client-slot-btn').addEventListener('click', () => {
+                row.remove();
+                onScheduleChanged();
+                if (typeof markDirty === 'function') markDirty();
+            });
+            extraWrap.appendChild(row);
+            refreshClientStaggeredUI();
+            if (triggerChange) onScheduleChanged();
+        }
+
+        function setClientTimeSlots(slots) {
+            const list = Array.isArray(slots) ? slots : [];
+            const first = list[0] || {};
+            $('event-start').value = first.startTime || '';
+            $('event-end').value = first.endTime || '';
+            const extraWrap = $('event-extra-time-slots');
+            if (extraWrap) extraWrap.innerHTML = '';
+            for (let i = 1; i < list.length; i++) {
+                addClientTimeSlotRow(list[i].startTime || '', list[i].endTime || '', false);
+            }
+            refreshClientStaggeredUI();
+        }
+
+        $('add-time-slot-btn')?.addEventListener('click', () => addClientTimeSlotRow('', '', true));
+
         // Blocos de texto do contrato que dependem do período (usados no HTML e no PDF).
         function contractPeriodTexts() {
             const start = $('event-date').value;
             const end = currentEndDate();
             const dias = activeDates();
-            const startTime = $('event-start').value || NAO_DECLARADO;
-            const endTime = $('event-end').value || NAO_DECLARADO;
+            const parsedTimes = readClientTimeSlots();
+            const slots = parsedTimes.slots || [];
+            const isStaggered = slots.length > 1;
+            const startTime = parsedTimes.startTime || $('event-start').value || NAO_DECLARADO;
+            const endTime = parsedTimes.endTime || $('event-end').value || NAO_DECLARADO;
+            const staggeredText = isStaggered ? formatSlotsContract(slots) : '';
 
             // O valor do contrato é o que a equipe fechou para o período combinado. Se o
             // cliente mudou o período aqui no link, o preço NÃO acompanha — então a cláusula
             // do valor precisa dizer isso, senão o documento assinado fica contraditório.
             const diasContratados = state.originalActiveDays || 1;
             const periodoAlterado = start !== state.originalDate || (end || null) !== state.originalEndDate;
+            const horarioAlterado = slotsSignature(slots) !== slotsSignature(state.originalSlots);
             const ressalvaValor = periodoAlterado
                 ? ` O valor acima corresponde ao período originalmente contratado (${String(diasContratados).padStart(2, '0')} dia(s), a partir de ${formatDateShort(state.originalDate)}). Como o período foi alterado pela CONTRATANTE neste cadastro, o valor final fica sujeito a revisão e confirmação pela CONTRATADA antes da execução dos serviços.`
                 : '';
 
             if (!end || dias.length <= 1) {
                 const data = formatDateLong(start);
+                if (isStaggered) {
+                    return {
+                        isMultiDay: false,
+                        ressalvaValor,
+                        objeto: `A ser realizado no dia ${data}, em horários escalonados (${staggeredText}), no local do evento.`,
+                        prazo: `O presente contrato será por prazo determinado de 01 (um) dia, isto é, em ${data}, em horários escalonados (${staggeredText}), ou seja, somente durante o período de realização do evento.`
+                    };
+                }
                 return {
                     isMultiDay: false,
                     ressalvaValor,
@@ -847,6 +1043,36 @@
             // Se algum dia do intervalo foi removido, o contrato precisa listar os dias um a um.
             const contiguo = n === activeDatesContiguousCount(start, end);
             const listaDias = dias.map(formatDateShort).join(', ');
+
+            // Se a equipe configurou horários diferentes em dias específicos e o cliente não alterou data/horário:
+            const overrides = (!periodoAlterado && !horarioAlterado && state.dayTimeOverrides) ? state.dayTimeOverrides : null;
+            const hasPerDayTimes = overrides && dias.some(d => overrides[d]);
+            if (hasPerDayTimes) {
+                const cronograma = dias.map(iso => {
+                    const o = overrides[iso];
+                    const daySlots = o
+                        ? parseTimeSlotsRaw(o.timeSlots, o.startTime || startTime, o.endTime || endTime)
+                        : slots;
+                    const txt = formatSlotsContract(daySlots) || `das ${startTime} às ${endTime}`;
+                    return `${formatDateShort(iso)} (${txt})`;
+                }).join('; ');
+                return {
+                    isMultiDay: true,
+                    ressalvaValor,
+                    objeto: `A ser realizado no período de ${periodo}, totalizando ${String(n).padStart(2, '0')} (${numeroPorExtenso(n)}) dias de evento, nos seguintes dias e horários: ${cronograma}, no local do evento.`,
+                    prazo: `O presente contrato será por prazo determinado de ${String(n).padStart(2, '0')} (${numeroPorExtenso(n)}) dias, isto é, nos dias e horários ${cronograma}, ou seja, somente durante o período de realização do evento.`
+                };
+            }
+
+            if (isStaggered) {
+                return {
+                    isMultiDay: true,
+                    ressalvaValor,
+                    objeto: `A ser realizado no período de ${periodo}, totalizando ${String(n).padStart(2, '0')} (${numeroPorExtenso(n)}) dias de evento${contiguo ? '' : `, nas seguintes datas: ${listaDias}`}, em horários escalonados (${staggeredText}) em cada dia, no local do evento.`,
+                    prazo: `O presente contrato será por prazo determinado de ${String(n).padStart(2, '0')} (${numeroPorExtenso(n)}) dias, isto é, ${contiguo ? `de ${periodo}` : `nas datas de ${listaDias}`}, em horários escalonados (${staggeredText}) em cada dia, ou seja, somente durante o período de realização do evento.`
+                };
+            }
+
             return {
                 isMultiDay: true,
                 ressalvaValor,
@@ -1019,6 +1245,12 @@
         }
 
         function validateStep1() {
+            const parsedTimes = readClientTimeSlots();
+            if (parsedTimes.error) {
+                alert(parsedTimes.error);
+                $('event-start')?.focus();
+                return false;
+            }
             const isPJ = document.querySelector('input[name="client-type"]:checked')?.value === 'PJ';
             const name = isPJ ? $('pj-razao').value.trim() : $('pf-nome').value.trim();
             if (!name) {
@@ -1751,10 +1983,12 @@
             return $('event-date').value !== state.originalDate
                 || (currentEndDate() || null) !== state.originalEndDate;
         }
+        function timesChanged() {
+            const parsed = readClientTimeSlots();
+            return slotsSignature(parsed.slots) !== slotsSignature(state.originalSlots);
+        }
         function dateTimeChanged() {
-            return dateChanged()
-                || ($('event-start').value || null) !== state.originalStart
-                || ($('event-end').value || null) !== state.originalEnd;
+            return dateChanged() || timesChanged();
         }
 
         // ===== Aviso de alteração de data/horário =====
@@ -1773,8 +2007,11 @@
             const partes = [];
             if (dateChanged() && antes && agora) partes.push(`Data combinada: <strong>${antes}</strong> → <strong>${agora}</strong>`);
             else if (dateChanged()) partes.push('Você alterou a data do evento');
-            if (($('event-start').value || null) !== state.originalStart || ($('event-end').value || null) !== state.originalEnd) {
-                partes.push('Você alterou o horário');
+            if (timesChanged()) {
+                const beforeFmt = formatSlotsShort(state.originalSlots);
+                const nowFmt = formatSlotsShort(readClientTimeSlots().slots);
+                if (beforeFmt && nowFmt) partes.push(`Horário: <strong>${beforeFmt}</strong> → <strong>${nowFmt}</strong>`);
+                else partes.push('Você alterou o horário');
             }
             $('schedule-change-detail').innerHTML = `${partes.join(' · ')}. Fale com o vendedor para confirmar a disponibilidade${currentEndDate() ? ' e o valor dos dias a mais' : ''}.`;
 
@@ -1795,8 +2032,9 @@
             if (nome) msg += `Aqui é ${nome}. `;
             msg += 'Preciso ajustar o agendamento do meu evento';
             if (antes && agora && antes !== agora) msg += `: estava para ${antes} e gostaria de ${agora}`;
-            const hStart = $('event-start').value, hEnd = $('event-end').value;
-            if (hStart || hEnd) msg += `, das ${hStart || '—'} às ${hEnd || '—'}`;
+            const parsedTimes = readClientTimeSlots();
+            const horarioTxt = formatSlotsContract(parsedTimes.slots);
+            if (horarioTxt) msg += `, ${horarioTxt}`;
             msg += '. Conseguem confirmar a disponibilidade? 😊';
             return `https://wa.me/${num}?text=${encodeURIComponent(msg)}`;
         }
@@ -1842,11 +2080,18 @@
         async function maybeCheckAvailability() {
             const date = $('event-date').value;
             const endDate = currentEndDate();
-            const start = $('event-start').value;
-            const end = $('event-end').value;
+            const parsedTimes = readClientTimeSlots();
             if (!date) { setAvailabilityStatus('hidden'); return; }
+            if (parsedTimes.error) {
+                state.availability = { available: false, reason: parsedTimes.error };
+                window.__lastAvailabilityReason = parsedTimes.error;
+                setAvailabilityStatus('unavailable');
+                return;
+            }
             if (!dateTimeChanged()) { setAvailabilityStatus('unchanged'); state.availability = { available: true }; return; }
 
+            const start = parsedTimes.startTime || '';
+            const end = parsedTimes.endTime || '';
             setAvailabilityStatus('checking');
             try {
                 const url = new URL(`${API_BASE}/public/availability`);
@@ -1854,6 +2099,7 @@
                 if (endDate) url.searchParams.set('endDate', endDate);
                 if (start) url.searchParams.set('startTime', start);
                 if (end) url.searchParams.set('endTime', end);
+                if (parsedTimes.timeSlots) url.searchParams.set('timeSlots', parsedTimes.timeSlots);
                 if (eventId) url.searchParams.set('excludeId', eventId);
                 const res = await fetch(url);
                 const json = await res.json();
@@ -1871,11 +2117,7 @@
             availabilityTimer = setTimeout(maybeCheckAvailability, 500);
         };
         ['event-date', 'event-end-date', 'event-multiday', 'event-start', 'event-end'].forEach(id => {
-            $(id).addEventListener('change', () => {
-                refreshMultiDayUI();
-                renderScheduleChangeWarning();
-                debouncedCheck();
-            });
+            $(id).addEventListener('change', onScheduleChanged);
         });
 
         // ===== Carregar evento =====
@@ -1895,12 +2137,15 @@
                 }
                 $('greeting-card').classList.remove('hidden');
 
-                // Resumo: data e horário editáveis
+                // Resumo: data e horário editáveis (suporta horários escalonados)
                 const evEndDate = (ev.endDate && ev.date && ev.endDate > ev.date) ? ev.endDate : null;
+                const loadedSlots = parseTimeSlotsRaw(ev.timeSlots, ev.startTime, ev.endTime);
                 state.originalDate = ev.date || null;
                 state.originalEndDate = evEndDate;
                 state.originalStart = ev.startTime || null;
                 state.originalEnd = ev.endTime || null;
+                state.originalSlots = loadedSlots;
+                state.dayTimeOverrides = ev.dayTimeOverrides || null;
                 state.excludedDates = parseExcluded(ev.excludedDates);
                 // activeDates vem pronto do backend e é a mesma contagem que a equipe usou
                 // para precificar — não recalcule pelo intervalo bruto.
@@ -1908,8 +2153,7 @@
                 $('event-date').value = ev.date || '';
                 $('event-end-date').value = evEndDate || '';
                 $('event-multiday').checked = !!evEndDate;
-                $('event-start').value = ev.startTime || '';
-                $('event-end').value = ev.endTime || '';
+                setClientTimeSlots(loadedSlots);
                 refreshMultiDayUI();
 
                 // Itens
@@ -2162,9 +2406,17 @@
                 return;
             }
 
+            // Valida horários (inclusive escalonados)
+            const parsedSubmitTimes = readClientTimeSlots();
+            if (parsedSubmitTimes.error) {
+                alert(parsedSubmitTimes.error);
+                $('event-start')?.focus();
+                return;
+            }
+
             // Se cliente alterou data/horário e o sistema marcou indisponível, bloqueia.
             if (dateTimeChanged() && state.availability && state.availability.available === false) {
-                alert('O horário escolhido aparenta estar ocupado. Por favor, escolha outro.');
+                alert(state.availability.reason || 'O horário escolhido aparenta estar ocupado. Por favor, escolha outro.');
                 return;
             }
 
@@ -2201,11 +2453,12 @@
                 isBirthday: !$('birthday-section').classList.contains('hidden'),
                 birthdayPersonName: $('bday-nome').value.trim() || null,
                 birthdayPersonDob: $('bday-data').value || null,
-                // Data/horário (apenas se cliente mudou)
+                // Data/horário (suporta horários escalonados)
                 date: $('event-date').value || null,
                 endDate: currentEndDate() || null,
-                startTime: $('event-start').value || null,
-                endTime: $('event-end').value || null,
+                startTime: parsedSubmitTimes.startTime,
+                endTime: parsedSubmitTimes.endTime,
+                timeSlots: parsedSubmitTimes.timeSlots,
                 // Brinquedos extras
                 newItems: state.extraItems.map(it => ({ id: it.id, quantity: it.quantidade })),
                 // Assinatura (backend só registra se ainda não houver)
@@ -2249,7 +2502,8 @@
                     $('success-state').classList.remove('hidden');
                     window.scrollTo({ top: 0, behavior: 'smooth' });
                 } else {
-                    alert('Erro ao enviar. Tente novamente.');
+                    const errBody = await res.json().catch(() => ({}));
+                    alert(errBody.error || 'Erro ao enviar. Tente novamente.');
                     btn.disabled = false;
                     btn.innerHTML = '<i class="fa-solid fa-paper-plane mr-2"></i> Enviar dados';
                 }

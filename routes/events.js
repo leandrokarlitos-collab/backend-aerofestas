@@ -94,7 +94,7 @@ publicRouter.put('/events/:id', async (req, res, next) => {
         const updated = await EventService.updatePublicEvent(req.params.id, req.body, { ip, userAgent });
         res.json({ success: true, data: updated });
     } catch (err) {
-        if (err.status === 400 || err.status === 404) {
+        if (err.status === 400 || err.status === 404 || err.status === 409) {
             return res.status(err.status).json({ error: err.message });
         }
         next(err);
@@ -125,9 +125,9 @@ publicRouter.get('/toys', async (req, res, next) => {
 // endDate é opcional — sem ele, checa apenas o dia de `date` (comportamento anterior).
 publicRouter.get('/availability', async (req, res, next) => {
     try {
-        const { date, endDate, startTime, endTime, excludeId } = req.query;
+        const { date, endDate, startTime, endTime, timeSlots, excludeId } = req.query;
         const result = await EventService.checkAvailability({
-            date, endDate, startTime, endTime, excludeEventId: excludeId
+            date, endDate, startTime, endTime, timeSlots, excludeEventId: excludeId
         });
         res.json(result);
     } catch (err) { next(err); }

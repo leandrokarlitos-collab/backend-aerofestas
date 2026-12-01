@@ -161,6 +161,7 @@ model Event {
   // Horários
   startTime String?
   endTime   String?
+  timeSlots String? // JSON: [{"startTime":"08:00","endTime":"11:00"},{"startTime":"14:00","endTime":"17:00"}] — horários escalonados (null = contínuo)
 
   // Dados do Cliente PF
   clientType        String?

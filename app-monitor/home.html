@@ -130,6 +130,14 @@
             return d && m ? `${d}/${m}` : iso;
         }
         function fmtIntervalo(ev) {
+            if (ev.timeSlots) {
+                try {
+                    const parsed = typeof ev.timeSlots === 'string' ? JSON.parse(ev.timeSlots) : ev.timeSlots;
+                    if (Array.isArray(parsed) && parsed.length > 1) {
+                        return parsed.map(s => `${s.startTime || ''}–${s.endTime || ''}`).join(' · ');
+                    }
+                } catch {}
+            }
             const ini = ev.startTime || '';
             const fim = ev.endTime ? `–${ev.endTime}` : '';
             return (ini || fim) ? `${ini}${fim}` : 'Horário a confirmar';

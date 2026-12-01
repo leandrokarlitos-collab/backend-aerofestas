@@ -2752,19 +2752,32 @@
                         </div>
                         <!-- FIM DA MODIFICAÇÃO -->
 
-                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            <div>
-                                <label for="event-start-time"
-                                    class="block text-sm font-medium text-gray-700 mb-1">Início</label>
-                                <input type="time" id="event-start-time" required
-                                    class="form-input w-full px-3 py-2 rounded-md">
+                        <div>
+                            <div class="flex items-center justify-between gap-2 mb-1">
+                                <span class="block text-sm font-medium text-gray-700">Horário do Evento</span>
+                                <button type="button" id="add-event-time-slot-btn"
+                                    class="text-xs font-semibold text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-1 transition-colors">
+                                    <i class="fas fa-plus-circle"></i> Adicionar outro horário (escalonado)
+                                </button>
                             </div>
-                            <div>
-                                <label for="event-end-time"
-                                    class="block text-sm font-medium text-gray-700 mb-1">Término</label>
-                                <input type="time" id="event-end-time" required
-                                    class="form-input w-full px-3 py-2 rounded-md">
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <div>
+                                    <label for="event-start-time"
+                                        class="block text-xs font-medium text-gray-600 mb-1">Início</label>
+                                    <input type="time" id="event-start-time" required
+                                        class="form-input w-full px-3 py-2 rounded-md">
+                                </div>
+                                <div>
+                                    <label for="event-end-time"
+                                        class="block text-xs font-medium text-gray-600 mb-1">Término</label>
+                                    <input type="time" id="event-end-time" required
+                                        class="form-input w-full px-3 py-2 rounded-md">
+                                </div>
                             </div>
+                            <div id="event-extra-time-slots" class="mt-2 space-y-2"></div>
+                            <p id="event-staggered-hint" class="hidden mt-1.5 text-xs text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-md px-2.5 py-1.5">
+                                <i class="fas fa-clock mr-1"></i><strong>Horário escalonado:</strong> os equipamentos ficam reservados continuamente do 1º início ao último término.
+                            </p>
                         </div>
 
                         <div>
@@ -3211,15 +3224,28 @@
                             </select>
                             <p class="text-xs text-gray-500 mt-1">Escolha <strong>Em orçamento</strong> enquanto aguarda fechamento (não soma no faturamento) ou <strong>Confirmado</strong> quando o evento já estiver fechado.</p>
                         </div>
-                <div class="grid grid-cols-2 gap-3 mb-3">
-                    <div>
-                        <label class="block text-sm font-medium text-gray-700 mb-1">Início</label>
-                        <input type="time" id="link-cadastro-start-time" class="form-input w-full px-3 py-2 rounded-md">
+                <div class="mb-3">
+                    <div class="flex items-center justify-between gap-2 mb-1">
+                        <span class="block text-sm font-medium text-gray-700">Horário</span>
+                        <button type="button" id="link-add-time-slot-btn"
+                            class="text-xs font-semibold text-amber-600 hover:text-amber-800 inline-flex items-center gap-1 transition-colors">
+                            <i class="fas fa-plus-circle"></i> Adicionar outro horário (escalonado)
+                        </button>
                     </div>
-                    <div>
-                        <label class="block text-sm font-medium text-gray-700 mb-1">Fim</label>
-                        <input type="time" id="link-cadastro-end-time" class="form-input w-full px-3 py-2 rounded-md">
+                    <div class="grid grid-cols-2 gap-3">
+                        <div>
+                            <label class="block text-xs font-medium text-gray-600 mb-1">Início</label>
+                            <input type="time" id="link-cadastro-start-time" class="form-input w-full px-3 py-2 rounded-md">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-gray-600 mb-1">Fim</label>
+                            <input type="time" id="link-cadastro-end-time" class="form-input w-full px-3 py-2 rounded-md">
+                        </div>
                     </div>
+                    <div id="link-extra-time-slots" class="mt-2 space-y-2"></div>
+                    <p id="link-staggered-hint" class="hidden mt-1.5 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5">
+                        <i class="fas fa-clock mr-1"></i><strong>Horário escalonado:</strong> os equipamentos ficam reservados continuamente do 1º início ao último término.
+                    </p>
                 </div>
                 <div class="mb-3">
                     <label class="block text-sm font-medium text-gray-700 mb-1">Brinquedos</label>
@@ -4690,14 +4716,9 @@
                     }
                 }
                 if (step === 2) {
-                    const startTime = document.getElementById('event-start-time').value;
-                    const endTime = document.getElementById('event-end-time').value;
-                    if (!startTime || !endTime) {
-                        showToast('Os horários de Início e Término são obrigatórios.', true);
-                        return false;
-                    }
-                    if (endTime <= startTime) {
-                        showToast('O horário de término deve ser após o horário de início.', true);
+                    const parsedTimes = mainTimeSlotsCtrl.read(true);
+                    if (parsedTimes.error) {
+                        showToast(parsedTimes.error, true);
                         return false;
                     }
                     const companyId = document.getElementById('your-company-select').value;
@@ -5408,19 +5429,119 @@
                     };
                 }).filter(i => i.description || i.unitPrice > 0 || i.quantity > 0);
             };
-            // Horário a exibir para um dia específico — usa override do dia se houver, senão o padrão do evento.
-            const getEventTimesForDate = (event, dateStr) => {
-                const overrides = parseDateOverrides(event);
-                const o = overrides[dateStr];
-                if (o && (o.startTime || o.endTime)) {
-                    return {
-                        startTime: o.startTime || event.startTime || '',
-                        endTime: o.endTime || event.endTime || '',
-                        isOverridden: true
-                    };
-                }
-                return { startTime: event.startTime || '', endTime: event.endTime || '', isOverridden: false };
+            // Horário efetivo para um dia específico (suporta horários escalonados + override por dia).
+            const getEventTimesForDate = (event, dateStr = null) =>
+                EventReservations.getEffectiveTimeSlots(event, dateStr);
+
+            // Formata os horários de um evento (ou de um dia específico) para exibição ou contrato.
+            const formatEventTimes = (event, dateStr = null, style = 'short') =>
+                EventReservations.formatTimeSlots(event, style, dateStr);
+
+            // Controlador reutilizável para listas de horários escalonados (modal principal e link de cadastro).
+            const createTimeSlotsController = ({ startId, endId, containerId, addBtnId, hintId }) => {
+                const container = () => document.getElementById(containerId);
+                const hint = () => document.getElementById(hintId);
+
+                const refreshHintAndLabels = () => {
+                    const c = container();
+                    if (!c) return;
+                    const rows = Array.from(c.querySelectorAll('.extra-time-slot-row'));
+                    rows.forEach((row, idx) => {
+                        const badge = row.querySelector('.extra-slot-label');
+                        if (badge) badge.textContent = `${idx + 2}º período`;
+                    });
+                    const h = hint();
+                    if (h) h.classList.toggle('hidden', rows.length === 0);
+                };
+
+                const addRow = (startVal = '', endVal = '') => {
+                    const c = container();
+                    if (!c) return;
+                    const row = document.createElement('div');
+                    row.className = 'extra-time-slot-row bg-gray-50 border border-gray-200 rounded-md p-2.5';
+                    row.innerHTML = `
+                        <div class="flex items-center justify-between mb-1.5">
+                            <span class="extra-slot-label text-xs font-semibold text-gray-600"></span>
+                            <button type="button" class="remove-extra-slot-btn text-xs text-red-500 hover:text-red-700 font-semibold inline-flex items-center gap-1" title="Remover período">
+                                <i class="fas fa-times"></i> Remover
+                            </button>
+                        </div>
+                        <div class="grid grid-cols-2 gap-3">
+                            <div>
+                                <label class="block text-[11px] font-medium text-gray-500 mb-0.5">Início</label>
+                                <input type="time" class="extra-slot-start form-input w-full px-3 py-1.5 rounded-md text-sm" value="${startVal || ''}">
+                            </div>
+                            <div>
+                                <label class="block text-[11px] font-medium text-gray-500 mb-0.5">Término</label>
+                                <input type="time" class="extra-slot-end form-input w-full px-3 py-1.5 rounded-md text-sm" value="${endVal || ''}">
+                            </div>
+                        </div>
+                    `;
+                    row.querySelector('.remove-extra-slot-btn').addEventListener('click', () => {
+                        row.remove();
+                        refreshHintAndLabels();
+                    });
+                    c.appendChild(row);
+                    refreshHintAndLabels();
+                };
+
+                const setSlots = (slots) => {
+                    const list = Array.isArray(slots) ? slots : [];
+                    const first = list[0] || {};
+                    const startEl = document.getElementById(startId);
+                    const endEl = document.getElementById(endId);
+                    if (startEl) startEl.value = first.startTime || '';
+                    if (endEl) endEl.value = first.endTime || '';
+                    const c = container();
+                    if (c) c.innerHTML = '';
+                    for (let i = 1; i < list.length; i++) {
+                        addRow(list[i].startTime || '', list[i].endTime || '');
+                    }
+                    refreshHintAndLabels();
+                };
+
+                const read = (required = false) => {
+                    const raw = [{
+                        startTime: (document.getElementById(startId)?.value || '').trim(),
+                        endTime: (document.getElementById(endId)?.value || '').trim()
+                    }];
+                    const c = container();
+                    if (c) {
+                        c.querySelectorAll('.extra-time-slot-row').forEach(row => {
+                            raw.push({
+                                startTime: (row.querySelector('.extra-slot-start')?.value || '').trim(),
+                                endTime: (row.querySelector('.extra-slot-end')?.value || '').trim()
+                            });
+                        });
+                    }
+                    const norm = EventReservations.normalizeTimeSlots(raw);
+                    if (norm.error) return norm;
+                    if (required && norm.slots.length === 0) {
+                        return { ...norm, error: 'Os horários de Início e Término são obrigatórios.' };
+                    }
+                    return norm;
+                };
+
+                const btn = document.getElementById(addBtnId);
+                if (btn) btn.addEventListener('click', () => addRow('', ''));
+
+                return { addRow, setSlots, read, clear: () => setSlots([]) };
             };
+
+            const mainTimeSlotsCtrl = createTimeSlotsController({
+                startId: 'event-start-time',
+                endId: 'event-end-time',
+                containerId: 'event-extra-time-slots',
+                addBtnId: 'add-event-time-slot-btn',
+                hintId: 'event-staggered-hint'
+            });
+            const linkTimeSlotsCtrl = createTimeSlotsController({
+                startId: 'link-cadastro-start-time',
+                endId: 'link-cadastro-end-time',
+                containerId: 'link-extra-time-slots',
+                addBtnId: 'link-add-time-slot-btn',
+                hintId: 'link-staggered-hint'
+            });
             // Lista de datas ativas (entre date e endDate, descontando excludedDates).
             const getEventActiveDates = (event) => {
                 if (!event || !event.date) return [];
@@ -5913,9 +6034,7 @@
                         const dateRange = s.endDate && s.endDate > s.date
                             ? `${fmtShortDateOnly(s.date)} a ${fmtShortDateOnly(s.endDate)}`
                             : fmtShortDateOnly(s.date);
-                        const timeRange = s.startTime && s.endTime
-                            ? `${s.startTime}–${s.endTime}`
-                            : (s.startTime || '');
+                        const timeRange = formatEventTimes(s, null, 'compact');
                         chainParts.push(`
                             <div class="route-chain-step">
                                 <span class="route-chain-city">${escHtml(cityLbl)}</span>
@@ -6022,7 +6141,8 @@
                         const dateTxt = ev.endDate && ev.endDate > ev.date
                             ? `${fmtDateBR(ev.date)} a ${fmtDateBR(ev.endDate)}`
                             : fmtDateBR(ev.date);
-                        const timeTxt = ev.startTime && ev.endTime ? ` · ${ev.startTime} às ${ev.endTime}` : '';
+                        const fmtStopTime = formatEventTimes(ev, null, 'short');
+                        const timeTxt = fmtStopTime ? ` · ${fmtStopTime}` : '';
                         return `
                             <div class="flex items-center justify-between gap-3 py-2 px-3 rounded-lg border" style="background:var(--surface-inset);border-color:var(--border);">
                                 <div class="min-w-0">
@@ -6436,9 +6556,13 @@
                                    <button type="button" class="change-note-ok-btn mt-2 px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold" data-event-id="${event.id}"><i class="fas fa-check mr-1"></i>Já conferi</button>
                                </div>`
                             : '';
-                        // Horário deste dia específico (pode ter override)
+                        // Horário deste dia específico (suporta escalonado + override por dia)
                         const dayTimes = getEventTimesForDate(event, dateStr);
-                        const dayHasTime = dayTimes.startTime || dayTimes.endTime;
+                        const dayTimeDisplay = formatEventTimes(event, dateStr, 'short');
+                        const dayHasTime = !!dayTimeDisplay;
+                        const staggeredBadge = dayTimes.isStaggered
+                            ? `<span class="ml-1 px-1.5 py-0.5 rounded-md bg-indigo-100 text-indigo-700 text-[10px] font-bold uppercase tracking-wide" title="Horário escalonado (múltiplos turnos)"><i class="fas fa-layer-group"></i> escalonado</span>`
+                            : '';
                         const overrideBadge = dayTimes.isOverridden
                             ? `<span class="ml-1 px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-700 text-[10px] font-bold uppercase tracking-wide" title="Horário customizado apenas para este dia"><i class="fas fa-clock"></i> custom</span>`
                             : '';
@@ -6545,7 +6669,7 @@
                                 <p><i class="fas fa-user fa-fw mr-1 text-gray-400"></i>Cliente: <strong>${clientNameDisplay}</strong></p>
                                 ${contactPhone ? `<p><i class="fas fa-phone fa-fw mr-1 text-gray-400"></i>Contato: <strong>${contactPhone}</strong></p>` : ''}
                                 ${eventAddressFull ? `<p><i class="fas fa-map-marker-alt fa-fw mr-1 text-gray-400"></i>Endereço: <strong class="break-all">${eventAddressFull}</strong></p>` : ''}
-                                ${hasTime ? `<p><i class="fas fa-clock fa-fw mr-1 text-gray-400"></i>Horário: <strong>${dayTimes.startTime || '—'} às ${dayTimes.endTime || '—'}</strong>${overrideBadge}</p>` : ''}
+                                ${hasTime ? `<p><i class="fas fa-clock fa-fw mr-1 text-gray-400"></i>Horário: <strong>${dayTimeDisplay}</strong>${staggeredBadge}${overrideBadge}</p>` : ''}
                                 ${yourCompany ? `<p><i class="fas fa-building fa-fw mr-1 text-gray-400"></i>Por: <strong>${yourCompany.name}</strong></p>` : ''}
                                 <!-- INÍCIO DA MODIFICAÇÃO: Monitor -->
                                 ${event.monitor ? `<p><i class="fas fa-user-shield fa-fw mr-1 text-gray-400"></i>Monitor: <strong>${event.monitor}</strong></p>` : ''}
@@ -8109,6 +8233,7 @@
                 eventLng: event.eventLng,
                 startTime: event.startTime,
                 endTime: event.endTime,
+                timeSlots: event.timeSlots ?? null,
                 monitor: event.monitor,
                 eventObservations: event.eventObservations,
                 paymentDetails: event.paymentDetails,
@@ -8193,15 +8318,34 @@
                 return overlay;
             };
 
-            // Editar horário de um dia específico de evento multi-dia.
+            // Editar horário de um dia específico de evento multi-dia (suporta horários escalonados).
             const handleEditDayTime = (eventId, dateStr) => {
                 const event = events.find(e => e.id === eventId);
                 if (!event) return showToast('Evento não encontrado.', true);
                 const currentTimes = getEventTimesForDate(event, dateStr);
                 const overrides = parseDateOverrides(event);
-                const hasOverride = !!overrides[dateStr];
-                const defaultStart = event.startTime || '';
-                const defaultEnd = event.endTime || '';
+                const hasOverride = currentTimes.isOverridden;
+                const defaultDisplay = formatEventTimes(event, null, 'short') || '—';
+                const initialSlots = currentTimes.slots.length ? currentTimes.slots : [{ startTime: '', endTime: '' }];
+
+                const buildDaySlotRowHtml = (slot, idx) => `
+                    <div class="day-slot-row" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px;margin-bottom:8px;">
+                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                            <span class="day-slot-label" style="font-size:0.72rem;font-weight:700;color:#475569;">${idx + 1}º período</span>
+                            ${idx > 0 ? `<button type="button" class="day-slot-remove" style="background:none;border:none;color:#ef4444;font-size:0.75rem;font-weight:600;cursor:pointer;"><i class="fas fa-times"></i> Remover</button>` : ''}
+                        </div>
+                        <div class="grid grid-cols-2 gap-3">
+                            <div>
+                                <label style="font-size:0.72rem;color:#475569;font-weight:600;">Início</label>
+                                <input type="time" class="day-slot-start" value="${slot.startTime || ''}" style="width:100%;border:1px solid #cbd5e1;border-radius:8px;padding:8px 10px;font-size:0.9rem;">
+                            </div>
+                            <div>
+                                <label style="font-size:0.72rem;color:#475569;font-weight:600;">Término</label>
+                                <input type="time" class="day-slot-end" value="${slot.endTime || ''}" style="width:100%;border:1px solid #cbd5e1;border-radius:8px;padding:8px 10px;font-size:0.9rem;">
+                            </div>
+                        </div>
+                    </div>
+                `;
 
                 const bodyHtml = `
                     <div class="conclude-section">
@@ -8211,21 +8355,20 @@
                             Os outros dias do evento não serão afetados.
                         </p>
                         <p style="font-size:0.78rem;color:#64748b;margin:0;">
-                            Horário padrão do evento: <strong>${defaultStart || '—'} às ${defaultEnd || '—'}</strong>
+                            Horário padrão do evento: <strong>${defaultDisplay}</strong>
                         </p>
                     </div>
                     <div class="conclude-section">
-                        <h4><i class="fas fa-clock text-indigo-500"></i> Novo horário para este dia</h4>
-                        <div class="grid grid-cols-2 gap-3">
-                            <div>
-                                <label style="font-size:0.72rem;color:#475569;font-weight:600;">Início</label>
-                                <input type="time" id="day-start-time" value="${currentTimes.startTime || ''}" style="width:100%;border:1px solid #cbd5e1;border-radius:8px;padding:8px 10px;font-size:0.9rem;">
-                            </div>
-                            <div>
-                                <label style="font-size:0.72rem;color:#475569;font-weight:600;">Término</label>
-                                <input type="time" id="day-end-time" value="${currentTimes.endTime || ''}" style="width:100%;border:1px solid #cbd5e1;border-radius:8px;padding:8px 10px;font-size:0.9rem;">
-                            </div>
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+                            <h4 style="margin:0;"><i class="fas fa-clock text-indigo-500"></i> Novo horário para este dia</h4>
+                            <button type="button" id="day-add-slot-btn" style="background:none;border:none;color:#4f46e5;font-size:0.76rem;font-weight:700;cursor:pointer;">
+                                <i class="fas fa-plus-circle"></i> Adicionar período
+                            </button>
                         </div>
+                        <div id="day-slots-list">
+                            ${initialSlots.map((s, i) => buildDaySlotRowHtml(s, i)).join('')}
+                        </div>
+                        <p style="font-size:0.72rem;color:#64748b;margin:4px 0 0;">Para horários escalonados (ex.: manhã e tarde), adicione os períodos acima. O estoque fica bloqueado continuamente do 1º início ao último término.</p>
                         ${hasOverride ? `
                             <button type="button" id="restore-default-time" style="margin-top:10px;background:#fef3c7;border:1px solid #fcd34d;color:#92400e;padding:6px 12px;border-radius:8px;font-size:0.78rem;font-weight:600;cursor:pointer;">
                                 <i class="fas fa-rotate-left"></i> Restaurar horário padrão neste dia
@@ -8259,18 +8402,27 @@
                     confirmLabel: 'Confirmar alteração',
                     confirmIcon: 'fa-check',
                     onConfirm: async (ov) => {
-                        const newStart = ov.querySelector('#day-start-time').value;
-                        const newEnd = ov.querySelector('#day-end-time').value;
-                        if (!newStart && !newEnd) {
-                            showToast('Informe ao menos um horário.', true);
+                        const rawSlots = Array.from(ov.querySelectorAll('.day-slot-row')).map(row => ({
+                            startTime: (row.querySelector('.day-slot-start')?.value || '').trim(),
+                            endTime: (row.querySelector('.day-slot-end')?.value || '').trim()
+                        }));
+                        const norm = EventReservations.normalizeTimeSlots(rawSlots);
+                        if (norm.error) {
+                            showToast(norm.error, true);
                             return false;
                         }
-                        if (newStart && newEnd && newEnd < newStart) {
-                            showToast('O horário de término deve ser igual ou após o início.', true);
+                        if (norm.slots.length === 0) {
+                            showToast('Informe ao menos um horário completo.', true);
                             return false;
                         }
                         const newOverrides = { ...overrides };
-                        newOverrides[dateStr] = { startTime: newStart, endTime: newEnd };
+                        const existingDay = newOverrides[dateStr] || {};
+                        newOverrides[dateStr] = {
+                            ...existingDay,
+                            startTime: norm.startTime,
+                            endTime: norm.endTime,
+                            timeSlots: norm.slots
+                        };
                         const payload = buildEventPayload(event, {
                             dateOverrides: JSON.stringify(newOverrides)
                         });
@@ -8285,11 +8437,43 @@
                     }
                 });
 
+                const wireDaySlotRemove = (row) => {
+                    const rm = row.querySelector('.day-slot-remove');
+                    if (rm) {
+                        rm.addEventListener('click', () => {
+                            row.remove();
+                            overlay.querySelectorAll('.day-slot-row').forEach((r, i) => {
+                                const lbl = r.querySelector('.day-slot-label');
+                                if (lbl) lbl.textContent = `${i + 1}º período`;
+                            });
+                        });
+                    }
+                };
+                overlay.querySelectorAll('.day-slot-row').forEach(wireDaySlotRemove);
+
+                const addSlotBtn = overlay.querySelector('#day-add-slot-btn');
+                if (addSlotBtn) {
+                    addSlotBtn.addEventListener('click', () => {
+                        const list = overlay.querySelector('#day-slots-list');
+                        const nextIdx = list.querySelectorAll('.day-slot-row').length;
+                        const tmp = document.createElement('div');
+                        tmp.innerHTML = buildDaySlotRowHtml({ startTime: '', endTime: '' }, nextIdx).trim();
+                        const newRow = tmp.firstElementChild;
+                        wireDaySlotRemove(newRow);
+                        list.appendChild(newRow);
+                    });
+                }
+
                 const restoreBtn = overlay.querySelector('#restore-default-time');
                 if (restoreBtn) {
                     restoreBtn.addEventListener('click', async () => {
                         const newOverrides = { ...overrides };
-                        delete newOverrides[dateStr];
+                        const existingDay = { ...(newOverrides[dateStr] || {}) };
+                        delete existingDay.startTime;
+                        delete existingDay.endTime;
+                        delete existingDay.timeSlots;
+                        if (Object.keys(existingDay).length) newOverrides[dateStr] = existingDay;
+                        else delete newOverrides[dateStr];
                         const payload = buildEventPayload(event, {
                             dateOverrides: Object.keys(newOverrides).length ? JSON.stringify(newOverrides) : null
                         });
@@ -8605,9 +8789,7 @@
                 })();
                 const isMultiDayConc = !!(event.endDate && event.endDate > event.date);
                 const dateRangeText = isMultiDayConc ? `${dateBR} → ${dateBREnd}` : dateBR;
-                const timeText = (event.startTime || event.endTime)
-                    ? `${event.startTime || '—'} às ${event.endTime || '—'}`
-                    : '';
+                const timeText = formatEventTimes(event, null, 'short');
                 const toysSummaryHtml = eventToys.length
                     ? eventToys.map(t => `<li>${escAttr(t.toy.name)}${t.qtyRented > 1 ? ` <span style="color:#64748b;">(x${t.qtyRented})</span>` : ''}</li>`).join('')
                     : '<li style="color:#94a3b8;font-style:italic;">Sem equipamentos vinculados</li>';
@@ -9675,10 +9857,9 @@
                     showToast('Adicione ao menos um item para este dia.', true);
                     return;
                 }
-                const dayStart = document.getElementById('event-start-time').value;
-                const dayEnd = document.getElementById('event-end-time').value;
-                if (dayStart && dayEnd && dayEnd <= dayStart) {
-                    showToast('O horário de término deve ser após o início.', true);
+                const parsedDayTimes = mainTimeSlotsCtrl.read(true);
+                if (parsedDayTimes.error) {
+                    showToast(parsedDayTimes.error, true);
                     return;
                 }
 
@@ -9686,8 +9867,9 @@
                 const existing = overrides[dateStr] || {};
                 overrides[dateStr] = {
                     ...existing,
-                    startTime: dayStart || existing.startTime || '',
-                    endTime: dayEnd || existing.endTime || '',
+                    startTime: parsedDayTimes.startTime,
+                    endTime: parsedDayTimes.endTime,
+                    timeSlots: parsedDayTimes.slots,
                     items: dayItems,
                     subtotal: subtotalOfItems(dayItems)
                 };
@@ -9789,6 +9971,11 @@
                 // Cálculo de preço unificado (mesma lógica do display): atrações × dias ativos;
                 // frete e locações externas contam uma vez.
                 const pricing = computeEventPricing();
+                const parsedEventTimes = mainTimeSlotsCtrl.read(true);
+                if (parsedEventTimes.error) {
+                    showToast(parsedEventTimes.error, true);
+                    return;
+                }
 
                 // Objeto base para envio à API
                 const eventData = {
@@ -9807,8 +9994,9 @@
                     eventObservations: document.getElementById('event-observations').value,
                     paymentDetails: paymentDetailsTextarea.value.trim(),
                     contractPaymentTerms: contractPaymentTermsTextarea.value.trim() || null,
-                    startTime: document.getElementById('event-start-time').value,
-                    endTime: document.getElementById('event-end-time').value,
+                    startTime: parsedEventTimes.startTime,
+                    endTime: parsedEventTimes.endTime,
+                    timeSlots: parsedEventTimes.timeSlots,
                     // A API espera 'items' ou 'toys'. Vamos mandar os dois para garantir.
                     items: toysForCurrentEvent.map(t => ({ id: t.id, quantity: t.quantity, price: t.price })),
                     toys: toysForCurrentEvent, // Mantendo para compatibilidade local se precisar
@@ -10139,8 +10327,7 @@
                 document.getElementById('event-referencia').value = sourceEvent.referencia || '';
                 adminLoadLocationForEvent(sourceEvent);
 
-                document.getElementById('event-start-time').value = sourceEvent.startTime || '';
-                document.getElementById('event-end-time').value = sourceEvent.endTime || '';
+                mainTimeSlotsCtrl.setSlots(getEventTimesForDate(sourceEvent).slots);
                 document.getElementById('event-observations').value = sourceEvent.eventObservations || '';
 
                 isBirthdayCheckbox.checked = !!sourceEvent.isBirthday;
@@ -10379,8 +10566,7 @@
                     document.getElementById('contract-payment-signed-warning')
                         .classList.toggle('hidden', !eventToEdit.signedAt);
                     updateContractPaymentCounter();
-                    document.getElementById('event-start-time').value = eventToEdit.startTime;
-                    document.getElementById('event-end-time').value = eventToEdit.endTime;
+                    mainTimeSlotsCtrl.setSlots(getEventTimesForDate(eventToEdit).slots);
                     discountTypeEl.value = eventToEdit.discountType || 'fixed';
                     discountValueEl.value = eventToEdit.discountValue || 0;
 
@@ -10492,6 +10678,7 @@
                     setupContractSection(null);
                     // Novo evento: sem data de término ainda → seletor de dias começa oculto/limpo
                     renderMultiDaySelector([]);
+                    mainTimeSlotsCtrl.clear();
                 }
 
                 // === Modo "somente este dia": carrega os itens/horário do dia e ajusta a UI ===
@@ -10514,10 +10701,9 @@
                     }
                     toysForCurrentEvent = dayItems;
 
-                    // Horário específico do dia (override ou padrão do evento)
+                    // Horário específico do dia (suporta escalonado + override ou padrão do evento)
                     const t = getEventTimesForDate(eventToEdit, dayEditContext.dateStr);
-                    document.getElementById('event-start-time').value = t.startTime || '';
-                    document.getElementById('event-end-time').value = t.endTime || '';
+                    mainTimeSlotsCtrl.setSlots(t.slots);
 
                     document.getElementById('modal-title').textContent = `Editar itens/valores — dia ${fmtDateBR(dayEditContext.dateStr)}`;
                     // Seletor de dias não se aplica ao editar um único dia
@@ -10897,7 +11083,7 @@
                 <div class="section">
                     <div class="details-grid">
                         <p><strong>Data:</strong> <b>${formattedDate}</b></p>
-                        <p><strong>Horário:</strong> <b>${osTimes.startTime || event.startTime || '—'} às ${osTimes.endTime || event.endTime || '—'}</b></p>
+                        <p><strong>${osTimes.isStaggered ? 'Horários (escalonado)' : 'Horário'}:</strong> <b>${formatEventTimes(event, osDate, 'short') || '—'}</b></p>
                         ${monitorHtml} <!-- ADICIONADO AQUI -->
                     </div>
                 </div>
@@ -11206,10 +11392,11 @@
                 }
                 // --- FIM DA MODIFICAÇÃO ---
 
+                const whatsappTimeStr = formatEventTimes(event, null, 'contract') || `das ${event.startTime || 'a confirmar'} às ${event.endTime || 'a confirmar'}`;
                 const prompt = `Aja como um representante da empresa de aluguel de brinquedos "${companyName}". Escreva uma mensagem de
 confirmação amigável e profissional para ser enviada via WhatsApp para o cliente. Use emojis para deixar a mensagem mais
 agradável. Use as seguintes informações:\n- Nome do Cliente: ${customerName}\n- Data do Evento: ${formattedDate}\n-
-Horário: das ${event.startTime} às ${event.endTime}\n- Endereço de Entrega: ${fullAddressMessage || 'a confirmar'}\n-
+Horário: ${whatsappTimeStr}\n- Endereço de Entrega: ${fullAddressMessage || 'a confirmar'}\n-
 Brinquedos Alugados: ${toyNames}\n- Valor Total: ${formatCurrency(event.price)}\n${birthdayPrompt}\nA mensagem deve
 confirmar todos os detalhes, agradecer a preferência e se colocar à disposição para qualquer dúvida. A mensagem DEVE
 terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
@@ -11323,8 +11510,7 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                 endInput.min = dateStr;
                 document.getElementById('link-cadastro-client-name').value = '';
                 setMunicipalityForm('link-municipality-status', null);
-                document.getElementById('link-cadastro-start-time').value = '';
-                document.getElementById('link-cadastro-end-time').value = '';
+                linkTimeSlotsCtrl.clear();
                 document.getElementById('link-discount-type').value = 'fixed';
                 document.getElementById('link-discount-value').value = 0;
                 document.getElementById('link-delivery-fee').value = 0;
@@ -11552,18 +11738,22 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                     showToast('Informe se o evento é de prefeitura.', true);
                     return;
                 }
+                const parsedLinkTimes = linkTimeSlotsCtrl.read(false);
+                if (parsedLinkTimes.error) {
+                    showToast(parsedLinkTimes.error, true);
+                    return;
+                }
                 const eventId = Date.now();
                 const clientNameInput = document.getElementById('link-cadastro-client-name').value.trim();
-                const startTimeInput = document.getElementById('link-cadastro-start-time').value;
-                const endTimeInput = document.getElementById('link-cadastro-end-time').value;
                 const eventData = {
                     id: eventId,
                     date: linkCadastroDateStr,
                     endDate: endDateStr || null,
                     clientName: clientNameInput || null,
                     yourCompanyId: parseFloat(selectedCompanyId),
-                    startTime: startTimeInput || null,
-                    endTime: endTimeInput || null,
+                    startTime: parsedLinkTimes.startTime,
+                    endTime: parsedLinkTimes.endTime,
+                    timeSlots: parsedLinkTimes.timeSlots,
                     items: linkCadastroToys.map(t => ({ id: t.id, quantity: t.quantity, price: t.price })),
                     price: totalPrice,
                     subtotal: subtotal,
@@ -11617,7 +11807,7 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                     showToast(savedEvent?.code != null ? `Evento #${savedEvent.code} criado! Compartilhe o link com o cliente.` : 'Evento criado! Compartilhe o link com o cliente.', false);
                 } catch (err) {
                     console.error('Erro ao gerar link:', err);
-                    showToast('Erro ao criar evento. Tente novamente.', true);
+                    showToast(err?.message || 'Erro ao criar evento. Tente novamente.', true);
                 }
             });
 
@@ -11847,14 +12037,17 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                 const contratoDiasLinhas = contratoDias.map(iso => {
                     const t = getEventTimesForDate(event, iso);
                     const diaSemana = new Intl.DateTimeFormat('pt-BR', { weekday: 'long' }).format(new Date(iso + 'T00:00:00'));
-                    return `  - ${fmtDateBR(iso)} (${diaSemana}), das ${t.startTime || 'a definir'} às ${t.endTime || 'a definir'}`;
+                    const horarioFmt = formatEventTimes(event, iso, 'contract') || `das ${t.startTime || 'a definir'} às ${t.endTime || 'a definir'}`;
+                    return `  - ${fmtDateBR(iso)} (${diaSemana}), ${t.isStaggered ? `em horários escalonados (${horarioFmt})` : horarioFmt}`;
                 }).join('\n');
+                const singleDayTimes = getEventTimesForDate(event, event.date);
+                const singleDayFmt = formatEventTimes(event, event.date, 'contract') || `das ${event.startTime || 'a definir'} às ${event.endTime || 'a definir'}`;
                 const contratoPeriodoBloco = contratoIsMultiDay
                     ? `- **Período:** de ${fmtDateBR(event.date)} a ${fmtDateBR(event.endDate)}, totalizando ${contratoDias.length} (${numeroPorExtenso(contratoDias.length)}) dias de evento.
 - **Dias e horários contratados:**
 ${contratoDiasLinhas}
 - IMPORTANTE: somente os dias listados acima integram o contrato. Dias do intervalo que não estejam na lista NÃO fazem parte do objeto contratado.`
-                    : `- **Data e hora:** ${formattedEventDate}, das ${event.startTime} às ${event.endTime}.`;
+                    : `- **Data e hora:** ${formattedEventDate}, ${singleDayTimes.isStaggered ? `em horários escalonados (${singleDayFmt})` : singleDayFmt}.`;
 
                 const fullEventAddressContract = [event.clientAddress, event.complemento, event.bairro, event.cidade, event.uf]
                     .filter(Boolean)
@@ -12283,21 +12476,17 @@ CLÁUSULAS OBRIGATÓRIAS (use exatamente estes títulos como "## CLÁUSULA ... �
                 // FIM DA MODIFICAÇÃO
                 const eventId = document.getElementById('event-id').value ?
                     parseInt(document.getElementById('event-id').value) : null;
-                const startTime = document.getElementById('event-start-time').value;
-                const endTime = document.getElementById('event-end-time').value;
-
+                const parsedToyTimes = mainTimeSlotsCtrl.read(true);
                 if (!selectedToyId || quantity < 1 || isNaN(price)) {
                     showToast('Selecione um brinquedo e insira quantidade e valor válidos.', true);
                     return;
                 }
-                if (!startTime || !endTime) {
-                    showToast('Por favor, defina o horário de início e término do evento.', true);
+                if (parsedToyTimes.error) {
+                    showToast(parsedToyTimes.error, true);
                     return;
                 }
-                if (endTime <= startTime) {
-                    showToast('O horário de término deve ser após o horário de início.', true);
-                    return;
-                }
+                const startTime = parsedToyTimes.startTime;
+                const endTime = parsedToyTimes.endTime;
 
                 // NOVA VALIDAÇÃO: Verifica se a quantidade solicitada excede o estoque TOTAL
                 const selectedToy = toys.find(t => t.id === selectedToyId);

@@ -1138,6 +1138,23 @@
             // --- CARREGAMENTO DE DADOS (Eventos, Datas, Tarefas) ---
 
             // [v3] Preenche o 4º KPI (Próximo evento)
+            function formatDashboardEventTime(ev, compact = false) {
+                if (!ev) return '';
+                let slots = [];
+                if (ev.timeSlots) {
+                    try {
+                        const parsed = typeof ev.timeSlots === 'string' ? JSON.parse(ev.timeSlots) : ev.timeSlots;
+                        if (Array.isArray(parsed)) slots = parsed.filter(s => s && (s.startTime || s.endTime));
+                    } catch {}
+                }
+                if (slots.length > 1) {
+                    return slots.map(s => compact ? `${s.startTime || ''}–${s.endTime || ''}` : `${s.startTime || ''} - ${s.endTime || ''}`).join(' · ');
+                }
+                if (!ev.startTime && !ev.endTime) return '';
+                if (compact) return ev.startTime || '';
+                return `${ev.startTime || ''}${ev.endTime && ev.endTime !== ev.startTime ? ' - ' + ev.endTime : ''}`;
+            }
+
             function setEventKpi(nextEvent) {
                 const kpiEvento = document.getElementById('kpi-evento');
                 const kpiEventoSub = document.getElementById('kpi-evento-sub');
@@ -1154,7 +1171,7 @@
                 else if (diffDays === 1) kpiEvento.textContent = 'Amanhã';
                 else kpiEvento.textContent = d.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' }).replace('.', '');
                 if (kpiEventoSub) {
-                    kpiEventoSub.textContent = [nextEvent.clientName, nextEvent.startTime].filter(Boolean).join(' • ');
+                    kpiEventoSub.textContent = [nextEvent.clientName, formatDashboardEventTime(nextEvent, true)].filter(Boolean).join(' • ');
                 }
             }
 
@@ -1222,7 +1239,7 @@
                         <div class="flex-grow border-l-2 ${borderColor} pl-4">
                             <p class="font-semibold">${badge}${event.clientName || ''}</p>
                             <p class="text-sm capitalize" style="color: var(--text-muted-color)">${subtitleLine}</p>
-                            <p class="text-sm" style="color: var(--text-muted-color)"><i class="fas fa-clock fa-fw mr-1"></i> ${event.startTime || ''}${event.endTime && event.endTime !== event.startTime ? ' - ' + event.endTime : ''}</p>
+                            <p class="text-sm" style="color: var(--text-muted-color)"><i class="fas fa-clock fa-fw mr-1"></i> ${formatDashboardEventTime(event, false)}</p>
                         </div>
                     </div>
                 </a>

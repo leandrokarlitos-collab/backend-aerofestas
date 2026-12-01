@@ -22,7 +22,7 @@ const CONTRACT_ALLOWED_MIME = [
 ];
 
 const TRACKED_FIELDS = [
-    'routeId', 'departureAt', 'availableAt', 'date', 'endDate', 'excludedDates', 'dateOverrides', 'revenueMode', 'clientName', 'price', 'subtotal', 'paymentStatus',
+    'routeId', 'departureAt', 'availableAt', 'date', 'endDate', 'excludedDates', 'dateOverrides', 'startTime', 'endTime', 'timeSlots', 'revenueMode', 'clientName', 'price', 'subtotal', 'paymentStatus',
     'monitor', 'clientAddress', 'cidade', 'uf', 'status', 'eventObservations',
     'discountValue', 'deliveryFee', 'signalAmount', 'signalReceived', 'eventType', 'municipalityStatus',
     'isTicketSale', 'estimatedValue', 'ticketGrossSold', 'ticketSchoolPercent', 'ticketNetTotal', 'ticketItems',
@@ -56,8 +56,76 @@ const isoToBR = (iso) => {
 const rangeToBR = (date, endDate) =>
     (endDate && endDate > date) ? `${isoToBR(date)} a ${isoToBR(endDate)}` : isoToBR(date);
 
-const timesToBR = (start, end) =>
-    (start || end) ? `${start || '—'} às ${end || '—'}` : 'não informado';
+const timesToBR = (ev) => {
+    const formatted = reservations.formatTimeSlots(ev, 'short');
+    return formatted || 'não informado';
+};
+
+// Normaliza o campo dateOverrides garantindo que eventuais timeSlots por dia sejam válidos
+// e tenham startTime/endTime sincronizados com o envelope [1º início, último término].
+function normalizeDateOverridesField(value) {
+    if (value === undefined) return undefined;
+    if (value === null || value === '') return null;
+    let obj = value;
+    if (typeof obj === 'string') {
+        const trimmed = obj.trim();
+        if (!trimmed || trimmed === 'null') return null;
+        try { obj = JSON.parse(trimmed); } catch {
+            const err = new Error('Formato de personalizações por dia (dateOverrides) inválido.');
+            err.status = 400;
+            throw err;
+        }
+    }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+
+    const cleaned = {};
+    for (const [iso, rawDay] of Object.entries(obj)) {
+        if (!rawDay || typeof rawDay !== 'object') continue;
+        const entry = { ...rawDay };
+        if (entry.timeSlots !== undefined) {
+            const norm = reservations.normalizeTimeSlots(entry.timeSlots, entry.startTime, entry.endTime);
+            if (norm.error) {
+                const err = new Error(`Dia ${isoToBR(iso)}: ${norm.error}`);
+                err.status = 400;
+                throw err;
+            }
+            if (norm.slots.length > 0) {
+                entry.startTime = norm.startTime;
+                entry.endTime = norm.endTime;
+                // Mantém o array (mesmo com 1 bloco) para deixar explícito que o dia sobrescreve
+                // um eventual padrão escalonado do evento.
+                entry.timeSlots = norm.slots;
+            } else {
+                delete entry.timeSlots;
+            }
+        }
+        cleaned[iso] = entry;
+    }
+    return Object.keys(cleaned).length ? JSON.stringify(cleaned) : null;
+}
+
+// Extrai apenas overrides de horário por dia para expor no endpoint público (sem itens/valores internos).
+function extractPublicDayTimeOverrides(rawOverrides) {
+    if (!rawOverrides) return null;
+    let obj = rawOverrides;
+    if (typeof obj === 'string') {
+        try { obj = JSON.parse(obj); } catch { return null; }
+    }
+    if (!obj || typeof obj !== 'object') return null;
+    const out = {};
+    for (const [iso, day] of Object.entries(obj)) {
+        if (!day || typeof day !== 'object') continue;
+        const hasSlots = Array.isArray(day.timeSlots) && day.timeSlots.length > 0;
+        if (hasSlots || day.startTime || day.endTime) {
+            out[iso] = {
+                startTime: day.startTime || null,
+                endTime: day.endTime || null,
+                ...(hasSlots ? { timeSlots: day.timeSlots } : {})
+            };
+        }
+    }
+    return Object.keys(out).length ? out : null;
+}
 
 // Compara o que o vendedor combinou com o que o cliente enviou pelo link público.
 // Retorna null quando nada de data/horário mudou; senão, o texto do pedido de alteração.
@@ -67,8 +135,8 @@ function describeScheduleChange(before, next) {
     const nextRange = rangeToBR(next.date, next.endDate);
     if (beforeRange !== nextRange) parts.push(`Data: ${beforeRange} → ${nextRange}`);
 
-    const beforeTimes = timesToBR(before.startTime, before.endTime);
-    const nextTimes = timesToBR(next.startTime, next.endTime);
+    const beforeTimes = timesToBR(before);
+    const nextTimes = timesToBR(next);
     if (beforeTimes !== nextTimes) parts.push(`Horário: ${beforeTimes} → ${nextTimes}`);
 
     if (!parts.length) return null;
@@ -153,6 +221,28 @@ function buildEventFields(evt, userId) {
         err.status = 400;
         throw err;
     }
+
+    let resolvedStartTime = evt.startTime;
+    let resolvedEndTime = evt.endTime;
+    let resolvedTimeSlots;
+    if (evt.eventType === 'meeting') {
+        resolvedTimeSlots = null;
+    } else if (evt.timeSlots !== undefined) {
+        const norm = reservations.normalizeTimeSlots(evt.timeSlots, evt.startTime, evt.endTime);
+        if (norm.error) {
+            const err = new Error(norm.error);
+            err.status = 400;
+            throw err;
+        }
+        resolvedStartTime = norm.startTime;
+        resolvedEndTime = norm.endTime;
+        resolvedTimeSlots = norm.timeSlots;
+    }
+
+    const normalizedDateOverrides = evt.dateOverrides !== undefined
+        ? normalizeDateOverridesField(evt.dateOverrides)
+        : undefined;
+
     return {
         municipalityStatus: evt.eventType === 'meeting' ? null : evt.municipalityStatus,
         ...(evt.routeId !== undefined
@@ -167,13 +257,14 @@ function buildEventFields(evt, userId) {
         date: evt.date,
         endDate: evt.endDate || null,
         excludedDates: evt.excludedDates !== undefined ? serializeJsonField(evt.excludedDates) : undefined,
-        dateOverrides: evt.dateOverrides !== undefined ? serializeJsonField(evt.dateOverrides) : undefined,
+        dateOverrides: normalizedDateOverrides,
         // Modo de recebimento (rateio): 'perDay' (padrão) | 'upfront'. Guarda só valores válidos.
         revenueMode: evt.revenueMode === 'upfront' ? 'upfront' : (evt.revenueMode === 'perDay' ? 'perDay' : undefined),
         clientName: evt.clientName,
         yourCompanyId: evt.yourCompanyId ? parseFloat(evt.yourCompanyId) : null,
-        startTime: evt.startTime,
-        endTime: evt.endTime,
+        startTime: resolvedStartTime,
+        endTime: resolvedEndTime,
+        ...(resolvedTimeSlots !== undefined ? { timeSlots: resolvedTimeSlots } : {}),
         price: toFloatOr(evt.price, 0),
 
         clientType: evt.clientType,
@@ -355,6 +446,10 @@ async function upsertEvent(evt, user) {
     const proposed = {
         ...existingEvent,
         ...evt,
+        startTime: fields.startTime !== undefined ? fields.startTime : existingEvent?.startTime,
+        endTime: fields.endTime !== undefined ? fields.endTime : existingEvent?.endTime,
+        timeSlots: fields.timeSlots !== undefined ? fields.timeSlots : existingEvent?.timeSlots,
+        dateOverrides: fields.dateOverrides !== undefined ? fields.dateOverrides : existingEvent?.dateOverrides,
         routeId: creatingNewRoute ? null : effectiveRouteId,
         departureAt: fields.departureAt,
         availableAt: fields.availableAt,
@@ -597,6 +692,8 @@ async function getPublicEvent(id) {
         eventType: event.eventType || 'event',
         startTime: event.startTime,
         endTime: event.endTime,
+        timeSlots: event.timeSlots,
+        dayTimeOverrides: extractPublicDayTimeOverrides(event.dateOverrides),
         companyName: event.company?.name || '',
         company: event.company ? {
             id: event.company.id,
@@ -704,10 +801,25 @@ async function updatePublicEvent(id, d, meta = {}) {
         throw err;
     }
 
-    // Cliente pode propor nova data/horário — admin confirma depois.
+    // Cliente pode propor nova data/horário (inclusive horários escalonados) — admin confirma depois.
     if (d.date) updateData.date = d.date;
-    if (d.startTime) updateData.startTime = d.startTime;
-    if (d.endTime) updateData.endTime = d.endTime;
+    if (d.timeSlots !== undefined) {
+        const norm = reservations.normalizeTimeSlots(d.timeSlots, d.startTime, d.endTime);
+        if (norm.error) {
+            const err = new Error(norm.error);
+            err.status = 400;
+            throw err;
+        }
+        updateData.startTime = norm.startTime;
+        updateData.endTime = norm.endTime;
+        updateData.timeSlots = norm.timeSlots;
+    } else {
+        if (d.startTime) updateData.startTime = d.startTime;
+        if (d.endTime) updateData.endTime = d.endTime;
+        if ((d.startTime || d.endTime) && before.timeSlots) {
+            updateData.timeSlots = null;
+        }
+    }
     if (d.eventLat !== undefined) updateData.eventLat = d.eventLat;
     if (d.eventLng !== undefined) updateData.eventLng = d.eventLng;
 
@@ -732,8 +844,9 @@ async function updatePublicEvent(id, d, meta = {}) {
     const changeNote = describeScheduleChange(before, {
         date: nextDate,
         endDate: nextEndDate,
-        startTime: updateData.startTime || before.startTime,
-        endTime: updateData.endTime || before.endTime
+        startTime: updateData.startTime !== undefined ? updateData.startTime : before.startTime,
+        endTime: updateData.endTime !== undefined ? updateData.endTime : before.endTime,
+        timeSlots: updateData.timeSlots !== undefined ? updateData.timeSlots : before.timeSlots
     });
     if (changeNote) updateData.clientChangeNote = changeNote;
 
@@ -855,8 +968,19 @@ async function listPublicToys() {
 // Verifica se há conflito com outro evento em QUALQUER dia do período pedido.
 // Retorna { available: boolean, reason?: string, conflictDates?: string[] } — nunca confirma
 // de forma definitiva, apenas indica se *aparenta* estar livre.
-async function checkAvailability({ date, endDate, startTime, endTime, excludeEventId }) {
+async function checkAvailability({ date, endDate, startTime, endTime, timeSlots, excludeEventId }) {
     if (!date) return { available: false, reason: 'Data obrigatória' };
+
+    let effStart = startTime;
+    let effEnd = endTime;
+    if (timeSlots !== undefined && timeSlots !== null && timeSlots !== '') {
+        const norm = reservations.normalizeTimeSlots(timeSlots, startTime, endTime);
+        if (norm.error) return { available: false, reason: norm.error };
+        if (norm.slots.length > 0) {
+            effStart = norm.startTime;
+            effEnd = norm.endTime;
+        }
+    }
 
     // Rota pública e sem auth: nunca enumere uma faixa arbitrária vinda da query.
     if (countDaysInRange(date, endDate) > MAX_DIAS_PERIODO) {
@@ -882,12 +1006,12 @@ async function checkAvailability({ date, endDate, startTime, endTime, excludeEve
         },
         select: {
             id: true, date: true, endDate: true, excludedDates: true,
-            startTime: true, endTime: true, eventType: true, departureAt: true, availableAt: true, dateOverrides: true, paymentStatus: true
+            startTime: true, endTime: true, timeSlots: true, eventType: true, departureAt: true, availableAt: true, dateOverrides: true, paymentStatus: true
         }
     });
 
     const conflicts = requested.filter(iso => {
-        const request = { start: `${iso}T${startTime || '00:00'}`, end: `${iso}T${endTime || '24:00'}` };
+        const request = { start: `${iso}T${effStart || '00:00'}`, end: `${iso}T${effEnd || '24:00'}` };
         return candidates.some(e => reservations.intervals(e).some(i => reservations.overlap(request, i)));
     });
     if (!conflicts.length) return { available: true };

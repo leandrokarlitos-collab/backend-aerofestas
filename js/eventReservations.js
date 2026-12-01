@@ -4,8 +4,141 @@
     else root.EventReservations = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
     const json = (v, fallback) => { try { return typeof v === 'string' ? JSON.parse(v) : (v || fallback); } catch { return fallback; } };
+    const TIME_HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
     const active = e => !!e && e.eventType !== 'meeting' && e.status !== 'cancelado' && e.paymentStatus !== 'Cancelado';
     const overlap = (a, b) => a.start < b.end && b.start < a.end;
+
+    function parseTimeSlots(value) {
+        if (!value) return [];
+        const raw = json(value, null);
+        if (!Array.isArray(raw)) return [];
+        return raw
+            .map(s => ({
+                startTime: typeof s?.startTime === 'string' ? s.startTime.trim() : '',
+                endTime: typeof s?.endTime === 'string' ? s.endTime.trim() : ''
+            }))
+            .filter(s => s.startTime || s.endTime);
+    }
+
+    // Normaliza e valida uma lista de blocos de horário escalonado.
+    // Regra de envelope contínuo: startTime = 1º início, endTime = último término.
+    // Quando há apenas 1 bloco (ou nenhum), timeSlots fica null para manter o banco limpo e retrocompatível.
+    function normalizeTimeSlots(rawSlots, fallbackStart, fallbackEnd) {
+        if (rawSlots === undefined) {
+            return { handled: false, startTime: fallbackStart, endTime: fallbackEnd, timeSlots: undefined, slots: [], error: null };
+        }
+        let list;
+        if (rawSlots === null || rawSlots === '') {
+            list = (fallbackStart || fallbackEnd)
+                ? [{ startTime: String(fallbackStart || '').trim(), endTime: String(fallbackEnd || '').trim() }]
+                : [];
+        } else {
+            const parsed = typeof rawSlots === 'string' ? json(rawSlots, '__INVALID__') : rawSlots;
+            if (!Array.isArray(parsed)) {
+                return { handled: true, error: 'Formato de horários escalonados inválido.' };
+            }
+            list = parsed
+                .map(s => ({
+                    startTime: typeof s?.startTime === 'string' ? s.startTime.trim() : '',
+                    endTime: typeof s?.endTime === 'string' ? s.endTime.trim() : ''
+                }))
+                .filter(s => s.startTime || s.endTime);
+        }
+
+        if (list.length === 0) {
+            return { handled: true, startTime: null, endTime: null, timeSlots: null, slots: [], error: null };
+        }
+
+        for (let i = 0; i < list.length; i++) {
+            const { startTime, endTime } = list[i];
+            if (!startTime || !endTime) {
+                return { handled: true, error: `Preencha o início e o término do ${i + 1}º horário.` };
+            }
+            if (!TIME_HHMM_RE.test(startTime) || !TIME_HHMM_RE.test(endTime)) {
+                return { handled: true, error: `Formato de horário inválido no ${i + 1}º período.` };
+            }
+            if (endTime <= startTime) {
+                return { handled: true, error: `O término do ${i + 1}º horário (${startTime} às ${endTime}) deve ser após o início.` };
+            }
+        }
+
+        const sorted = list.slice().sort((a, b) => a.startTime.localeCompare(b.startTime) || a.endTime.localeCompare(b.endTime));
+        for (let i = 1; i < sorted.length; i++) {
+            if (sorted[i].startTime < sorted[i - 1].endTime) {
+                return {
+                    handled: true,
+                    error: `Os horários escalonados (${sorted[i - 1].startTime}–${sorted[i - 1].endTime} e ${sorted[i].startTime}–${sorted[i].endTime}) não podem se sobrepor.`
+                };
+            }
+        }
+
+        return {
+            handled: true,
+            startTime: sorted[0].startTime,
+            endTime: sorted[sorted.length - 1].endTime,
+            timeSlots: sorted.length > 1 ? JSON.stringify(sorted) : null,
+            slots: sorted,
+            error: null
+        };
+    }
+
+    function getEffectiveTimeSlots(e, dateStr) {
+        if (!e) return { slots: [], startTime: '', endTime: '', isOverridden: false, isStaggered: false };
+        const overrides = dateStr ? json(e.dateOverrides, {}) : null;
+        const o = (overrides && dateStr) ? overrides[dateStr] : null;
+        const hasOverrideTime = !!(o && ((Array.isArray(o.timeSlots) && o.timeSlots.length > 0) || o.startTime || o.endTime));
+
+        let slots;
+        if (hasOverrideTime) {
+            const ovSlots = parseTimeSlots(o.timeSlots);
+            if (ovSlots.length > 0) {
+                slots = ovSlots;
+            } else {
+                const st = o.startTime || e.startTime || '';
+                const et = o.endTime || e.endTime || '';
+                slots = (st || et) ? [{ startTime: st, endTime: et }] : [];
+            }
+        } else {
+            const baseSlots = parseTimeSlots(e.timeSlots);
+            if (baseSlots.length > 0) {
+                slots = baseSlots;
+            } else if (e.startTime || e.endTime) {
+                slots = [{ startTime: e.startTime || '', endTime: e.endTime || '' }];
+            } else {
+                slots = [];
+            }
+        }
+
+        const sorted = slots.length > 1
+            ? slots.slice().sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''))
+            : slots;
+        return {
+            slots: sorted,
+            startTime: sorted[0]?.startTime || '',
+            endTime: sorted[sorted.length - 1]?.endTime || '',
+            isOverridden: hasOverrideTime,
+            isStaggered: sorted.length > 1
+        };
+    }
+
+    function formatTimeSlots(slotsOrEvent, style = 'short', dateStr = null) {
+        const slots = Array.isArray(slotsOrEvent)
+            ? slotsOrEvent
+            : getEffectiveTimeSlots(slotsOrEvent, dateStr).slots;
+        const valid = (slots || []).filter(s => s && (s.startTime || s.endTime));
+        if (!valid.length) return '';
+
+        if (style === 'compact') {
+            return valid.map(s => (s.startTime && s.endTime ? `${s.startTime}–${s.endTime}` : (s.startTime || s.endTime))).join(' / ');
+        }
+        if (style === 'contract') {
+            const parts = valid.map(s => `das ${s.startTime || '—'} às ${s.endTime || '—'}`);
+            if (parts.length === 1) return parts[0];
+            if (parts.length === 2) return `${parts[0]} e ${parts[1]}`;
+            return `${parts.slice(0, -1).join(', ')} e ${parts[parts.length - 1]}`;
+        }
+        return valid.map(s => `${s.startTime || '—'} às ${s.endTime || '—'}`).join(' · ');
+    }
 
     function days(start, end) {
         const out = [];
@@ -32,11 +165,14 @@
         const overrides = json(e.dateOverrides, {});
         const excluded = json(e.excludedDates, []);
         const base = e.items || e.toys || [];
-        return days(e.date, e.endDate || e.date).filter(d => !excluded.includes(d)).map(day => ({
-            start: `${day}T${overrides[day]?.startTime || e.startTime || '00:00'}`,
-            end: `${day}T${overrides[day]?.endTime || e.endTime || '24:00'}`,
-            quantities: quantities(overrides[day]?.items || base)
-        }));
+        return days(e.date, e.endDate || e.date).filter(d => !excluded.includes(d)).map(day => {
+            const eff = getEffectiveTimeSlots(e, day);
+            return {
+                start: `${day}T${eff.startTime || '00:00'}`,
+                end: `${day}T${eff.endTime || '24:00'}`,
+                quantities: quantities(overrides[day]?.items || base)
+            };
+        });
     }
 
     function eventPeakQuantities(e) {
@@ -205,5 +341,9 @@
         return null;
     }
 
-    return { intervals, localIntervals, routeCargo, routeInterval, routeSpanOn, validate, travelOn, reserved, conflict, overlap, days };
+    return {
+        intervals, localIntervals, routeCargo, routeInterval, routeSpanOn,
+        validate, travelOn, reserved, conflict, overlap, days,
+        parseTimeSlots, normalizeTimeSlots, getEffectiveTimeSlots, formatTimeSlots
+    };
 });

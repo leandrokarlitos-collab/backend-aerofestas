@@ -57,6 +57,7 @@ router.get('/events', async (req, res) => {
                     // Campos do destino: só para o motorista
                     startTime: souMotorista ? ev.startTime : null,
                     endTime: souMotorista ? ev.endTime : null,
+                    timeSlots: souMotorista ? ev.timeSlots : null,
                     titulo: souMotorista ? (ev.clientName || 'Evento') : null,
                     endereco: souMotorista ? montarEndereco(ev) : null,
                     eventLat: souMotorista ? ev.eventLat : null,

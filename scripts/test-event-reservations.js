@@ -202,3 +202,175 @@ test('normalização de veículos da rota suporta em branco, múltiplos veículo
         order: 1
     });
 });
+
+// --- TESTES DE HORÁRIOS ESCALONADOS (NÃO CONTÍNUOS) ---
+
+test('normalizeTimeSlots ordena, deriva envelope contínuo e rejeita sobreposição ou período inválido', () => {
+    const ok = R.normalizeTimeSlots([
+        { startTime: '14:00', endTime: '17:00' },
+        { startTime: '08:00', endTime: '11:00' }
+    ]);
+    assert.equal(ok.error, null);
+    assert.equal(ok.startTime, '08:00');
+    assert.equal(ok.endTime, '17:00');
+    assert.deepEqual(JSON.parse(ok.timeSlots), [
+        { startTime: '08:00', endTime: '11:00' },
+        { startTime: '14:00', endTime: '17:00' }
+    ]);
+
+    // 1 único bloco fica com timeSlots=null (retrocompatibilidade limpa)
+    const single = R.normalizeTimeSlots([{ startTime: '09:00', endTime: '13:00' }]);
+    assert.equal(single.error, null);
+    assert.equal(single.startTime, '09:00');
+    assert.equal(single.endTime, '13:00');
+    assert.equal(single.timeSlots, null);
+
+    // Sobreposição rejeitada
+    const overlapped = R.normalizeTimeSlots([
+        { startTime: '08:00', endTime: '12:00' },
+        { startTime: '11:30', endTime: '15:00' }
+    ]);
+    assert.match(overlapped.error, /sobrepor/);
+
+    // Fim <= início rejeitado
+    const inverted = R.normalizeTimeSlots([{ startTime: '15:00', endTime: '14:00' }]);
+    assert.match(inverted.error, /após o início/);
+});
+
+test('horários escalonados bloqueiam estoque continuamente do 1º início ao último término (inclusive na pausa)', () => {
+    const staggered = {
+        id: 201,
+        date: '2026-12-10',
+        startTime: '08:00',
+        endTime: '17:00',
+        timeSlots: JSON.stringify([
+            { startTime: '08:00', endTime: '11:00' },
+            { startTime: '14:00', endTime: '17:00' }
+        ]),
+        items: [{ toyId: 7, quantity: 1 }]
+    };
+    // Durante a pausa (11:00–14:00) os equipamentos continuam ocupados
+    assert.equal(R.reserved(7, request('2026-12-10T11:30', '2026-12-10T13:30'), [staggered]), 1);
+    // Antes do 1º início e após o último término ficam livres
+    assert.equal(R.reserved(7, request('2026-12-10T06:00', '2026-12-10T08:00'), [staggered]), 0);
+    assert.equal(R.reserved(7, request('2026-12-10T17:00', '2026-12-10T20:00'), [staggered]), 0);
+
+    // Formatação para UI e contrato
+    assert.equal(R.formatTimeSlots(staggered, 'short'), '08:00 às 11:00 · 14:00 às 17:00');
+    assert.equal(R.formatTimeSlots(staggered, 'contract'), 'das 08:00 às 11:00 e das 14:00 às 17:00');
+});
+
+test('multi-dia com override escalonado por dia respeita blocos específicos e volta para 1 bloco quando sobrescrito', () => {
+    const multi = {
+        id: 202,
+        date: '2026-12-10',
+        endDate: '2026-12-12',
+        startTime: '08:00',
+        endTime: '17:00',
+        timeSlots: JSON.stringify([
+            { startTime: '08:00', endTime: '11:00' },
+            { startTime: '14:00', endTime: '17:00' }
+        ]),
+        dateOverrides: JSON.stringify({
+            '2026-12-11': {
+                startTime: '09:00',
+                endTime: '13:00',
+                timeSlots: [{ startTime: '09:00', endTime: '13:00' }]
+            },
+            '2026-12-12': {
+                startTime: '07:30',
+                endTime: '20:00',
+                timeSlots: [
+                    { startTime: '07:30', endTime: '10:00' },
+                    { startTime: '13:00', endTime: '15:00' },
+                    { startTime: '18:00', endTime: '20:00' }
+                ]
+            }
+        }),
+        items: [{ toyId: 7, quantity: 1 }]
+    };
+
+    const d10 = R.getEffectiveTimeSlots(multi, '2026-12-10');
+    assert.equal(d10.isStaggered, true);
+    assert.equal(d10.isOverridden, false);
+    assert.equal(d10.slots.length, 2);
+
+    const d11 = R.getEffectiveTimeSlots(multi, '2026-12-11');
+    assert.equal(d11.isStaggered, false);
+    assert.equal(d11.isOverridden, true);
+    assert.equal(d11.startTime, '09:00');
+    assert.equal(d11.endTime, '13:00');
+    // Dia 11 termina 13:00, então 14:00–16:00 está livre
+    assert.equal(R.reserved(7, request('2026-12-11T14:00', '2026-12-11T16:00'), [multi]), 0);
+
+    const d12 = R.getEffectiveTimeSlots(multi, '2026-12-12');
+    assert.equal(d12.isStaggered, true);
+    assert.equal(d12.slots.length, 3);
+    assert.equal(R.formatTimeSlots(multi, 'contract', '2026-12-12'), 'das 07:30 às 10:00, das 13:00 às 15:00 e das 18:00 às 20:00');
+    // Dia 12 bloqueia continuamente das 07:30 às 20:00
+    assert.equal(R.reserved(7, request('2026-12-12T16:00', '2026-12-12T17:00'), [multi]), 1);
+});
+
+test('EventService.updatePublicEvent persiste timeSlots escalonados e registra clientChangeNote', async () => {
+    let updatedPayload = null;
+    const before = {
+        id: 500,
+        date: '2026-12-15',
+        endDate: null,
+        startTime: '08:00',
+        endTime: '12:00',
+        timeSlots: null,
+        items: [{ toyId: 7, quantity: 1 }],
+        signedAt: null
+    };
+    const service = serviceWith({
+        event: {
+            findUnique: async () => before,
+            findMany: async () => [],
+            update: async ({ data }) => { updatedPayload = data; return { ...before, ...data }; }
+        },
+        toy: { findMany: async () => [{ id: 7, name: 'Castelo', quantity: 2 }] },
+        pushSubscription: { findMany: async () => [] }
+    });
+
+    await service.updatePublicEvent(500, {
+        clientType: 'PF',
+        clientName: 'Maria Teste',
+        date: '2026-12-15',
+        timeSlots: JSON.stringify([
+            { startTime: '08:00', endTime: '11:00' },
+            { startTime: '14:00', endTime: '17:00' }
+        ])
+    });
+
+    assert.equal(updatedPayload.startTime, '08:00');
+    assert.equal(updatedPayload.endTime, '17:00');
+    assert.deepEqual(JSON.parse(updatedPayload.timeSlots), [
+        { startTime: '08:00', endTime: '11:00' },
+        { startTime: '14:00', endTime: '17:00' }
+    ]);
+    assert.match(updatedPayload.clientChangeNote, /08:00 às 12:00 → 08:00 às 11:00 · 14:00 às 17:00/);
+});
+
+test('EventService.checkAvailability considera envelope contínuo de timeSlots na consulta pública', async () => {
+    const existing = {
+        id: 600,
+        date: '2026-12-20',
+        startTime: '12:00',
+        endTime: '13:30',
+        timeSlots: null,
+        eventType: 'event'
+    };
+    const service = serviceWith({
+        event: { findMany: async () => [existing] }
+    });
+    const res = await service.checkAvailability({
+        date: '2026-12-20',
+        timeSlots: JSON.stringify([
+            { startTime: '08:00', endTime: '11:00' },
+            { startTime: '14:00', endTime: '17:00' }
+        ])
+    });
+    // O envelope 08:00–17:00 colide com o evento 12:00–13:30
+    assert.equal(res.available, false);
+});
