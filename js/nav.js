@@ -8,6 +8,19 @@
 (function () {
     'use strict';
 
+    // Mantida em sincronia com CACHE_NAME de sw.js (embarcada no JS para refletir
+    // exatamente a versão carregada no navegador/cache do usuário).
+    var APP_VERSION = 'v3.31.5';
+    window.AERO_VERSION = APP_VERSION;
+
+    function triggerManualUpdate(btnEl) {
+        if (typeof window.checkAeroUpdate === 'function') {
+            window.checkAeroUpdate(btnEl);
+        } else {
+            window.location.reload();
+        }
+    }
+
     var ITEMS = [
         { key: 'home',      label: 'Início',       icon: 'fa-house',          href: './Dashboard.html' },
         { key: 'agenda',    label: 'Agenda',       icon: 'fa-calendar-days',  href: './Agenda de eventos.html' },
@@ -108,6 +121,11 @@
                 '</a>' +
                 '<button type="button" class="btn btn-ghost btn-icon" id="aero-theme-toggle-desktop" title="Alternar tema"><i class="fas ' + themeIcon() + '"></i></button>' +
                 '<button type="button" class="btn btn-ghost btn-icon" id="aero-logout-desktop" title="Sair"><i class="fas fa-arrow-right-from-bracket"></i></button>' +
+            '</div>' +
+            '<div class="sn-version-bar">' +
+                '<button type="button" class="sn-version-btn" id="aero-version-desktop" title="Versão do sistema (' + APP_VERSION + ') — clique para verificar atualização">' +
+                    '<span class="sn-version-prefix">Versão</span><span>' + APP_VERSION + '</span>' +
+                '</button>' +
             '</div>';
 
         /* ---------- Bottom nav (mobile) ---------- */
@@ -142,12 +160,18 @@
 
             var m = window.UI.modal({
                 title: 'Mais',
-                html: '<div class="sheet-grid" style="padding:0;">' + gridItems + '</div>',
+                html: '<div class="sheet-grid" style="padding:0;">' + gridItems + '</div>' +
+                    '<div class="sn-sheet-version">' +
+                        '<span>Sistema Operante <code>' + APP_VERSION + '</code></span>' +
+                        '<button type="button" id="aero-version-mobile"><i class="fas fa-rotate"></i> Verificar atualização</button>' +
+                    '</div>',
                 footerHtml:
                     '<button type="button" class="btn btn-ghost" id="aero-theme-toggle-mobile"><i class="fas ' + themeIcon() + '"></i>&nbsp; Tema</button>' +
                     '<button type="button" class="btn btn-danger-soft" id="aero-logout-mobile"><i class="fas fa-arrow-right-from-bracket"></i>&nbsp; Sair</button>'
             });
             m.backdrop.id = 'aero-more-sheet';
+            var verMob = m.box.querySelector('#aero-version-mobile');
+            if (verMob) verMob.addEventListener('click', function () { triggerManualUpdate(verMob); });
             var t = m.box.querySelector('#aero-theme-toggle-mobile');
             if (t) t.addEventListener('click', function () {
                 if (window.Theme) window.Theme.toggle();
@@ -182,6 +206,9 @@
 
         var logoutDesktop = document.getElementById('aero-logout-desktop');
         if (logoutDesktop) logoutDesktop.addEventListener('click', logout);
+
+        var verDesktop = document.getElementById('aero-version-desktop');
+        if (verDesktop) verDesktop.addEventListener('click', function () { triggerManualUpdate(verDesktop); });
 
         var moreBtn = document.getElementById('aero-more-btn');
         if (moreBtn) moreBtn.addEventListener('click', openMoreSheet);

@@ -1,4 +1,5 @@
-const CACHE_NAME = 'aero-festas-v3.31.4';
+// Manter em sincronia com APP_VERSION em js/nav.js
+const CACHE_NAME = 'aero-festas-v3.31.5';
 const ASSETS_TO_CACHE = [
     '/',
     '/index.html',

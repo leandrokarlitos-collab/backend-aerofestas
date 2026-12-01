@@ -158,7 +158,7 @@ function showUpdateToast() {
 
     toast.innerHTML = `
         <i class="fas fa-sync fa-spin"></i>
-        <span>Atualizando para a v3.29.1...</span>
+        <span>Atualizando para a nova versão...</span>
     `;
 
     const style = document.createElement('style');
@@ -171,6 +171,35 @@ function showUpdateToast() {
     document.head.appendChild(style);
     document.body.appendChild(toast);
 }
+
+// Verificação manual de atualização (disparada ao clicar na versão no menu)
+window.checkAeroUpdate = async function checkAeroUpdate(triggerEl) {
+    const prevHtml = triggerEl ? triggerEl.innerHTML : null;
+    if (triggerEl) {
+        triggerEl.disabled = true;
+        triggerEl.innerHTML = '<i class="fas fa-sync fa-spin"></i> Verificando...';
+    }
+    try {
+        if ('serviceWorker' in navigator) {
+            const reg = await navigator.serviceWorker.getRegistration();
+            if (reg) {
+                await reg.update();
+                if (reg.installing || reg.waiting) {
+                    // controllerchange cuidará do reload assim que o novo SW assumir
+                    return;
+                }
+            }
+        }
+        // Força recarga limpa da página para garantir que não ficou HTML stale em cache
+        window.location.reload();
+    } catch (err) {
+        console.warn('PWA: falha na verificação manual:', err);
+        if (triggerEl) {
+            triggerEl.disabled = false;
+            triggerEl.innerHTML = prevHtml;
+        }
+    }
+};
 
 
 // --- Lógica de Notificações Push ---

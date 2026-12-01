@@ -651,6 +651,63 @@ body.aero-nav-collapsed #aero-sidebar .sn-footer { flex-direction: column; }
     text-overflow: ellipsis;
 }
 body.aero-nav-collapsed #aero-sidebar .sn-user .sn-user-name { display: none; }
+#aero-sidebar .sn-version-bar {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 12px 10px;
+}
+#aero-sidebar .sn-version-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-faint);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: .01em;
+    cursor: pointer;
+    transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+#aero-sidebar .sn-version-btn:hover {
+    background: var(--surface-2);
+    color: var(--text-muted);
+    border-color: var(--glass-nav-border);
+}
+body.aero-nav-collapsed #aero-sidebar .sn-version-bar { padding: 4px 4px 8px; }
+body.aero-nav-collapsed #aero-sidebar .sn-version-btn { font-size: 10px; padding: 2px 4px; }
+body.aero-nav-collapsed #aero-sidebar .sn-version-btn .sn-version-prefix { display: none; }
+.sn-sheet-version {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border, rgba(148, 163, 184, 0.25));
+    font-size: 12px;
+    color: var(--text-faint);
+}
+.sn-sheet-version code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-weight: 700;
+    color: var(--text-muted);
+}
+.sn-sheet-version button {
+    border: none;
+    background: transparent;
+    color: var(--brand-600);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    padding: 4px 6px;
+    border-radius: 6px;
+}
+.dark .sn-sheet-version button { color: var(--brand-400); }
+.sn-sheet-version button:hover { background: var(--surface-2); }
 
 /* ---- Bottom nav (mobile) ---- */
 #aero-bottomnav {
