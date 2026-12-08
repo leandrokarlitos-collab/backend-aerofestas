@@ -1398,6 +1398,21 @@
         }
 
         /* emerald-500 */
+        .status-contrato {
+            background-color: #6366f1;
+        }
+
+        /* indigo-500 */
+        .status-nf {
+            background-color: #0891b2;
+        }
+
+        /* cyan-600 */
+        .status-faturado {
+            background-color: #7c3aed;
+        }
+
+        /* violet-600 */
         .status-cancelado {
             background-color: #ef4444;
         }
@@ -2812,14 +2827,30 @@
                         <div>
                             <label class="block text-sm font-medium text-gray-700 mb-1">Brinquedos</label>
                             <div class="grid grid-cols-12 gap-2">
-                                <select id="toy-select-modal"
-                                    class="form-input col-span-5 px-3 py-2 rounded-md"></select>
-                                <input type="number" id="toy-quantity-modal" min="1" value="1"
-                                    class="form-input col-span-2 px-2 py-2 rounded-md" title="Quantidade">
-                                <input type="number" id="toy-price-modal" min="0" step="0.01" placeholder="Valor R$"
-                                    class="form-input col-span-3 px-2 py-2 rounded-md" title="Valor do Brinquedo">
+                                <div class="col-span-9 sm:col-span-10">
+                                    <label for="toy-select-modal" class="block text-[11px] font-medium text-gray-500 mb-0.5">Brinquedo</label>
+                                    <select id="toy-select-modal"
+                                        class="form-input w-full px-3 py-2 rounded-md"></select>
+                                </div>
+                                <div class="col-span-3 sm:col-span-2">
+                                    <label for="toy-quantity-modal" class="block text-[11px] font-medium text-gray-500 mb-0.5">Qtd</label>
+                                    <input type="number" id="toy-quantity-modal" min="1" value="1"
+                                        class="form-input w-full px-2 py-2 rounded-md" title="Quantidade">
+                                </div>
+                            </div>
+                            <div class="grid grid-cols-12 gap-2 mt-2 items-end">
+                                <div class="col-span-5">
+                                    <label for="toy-price-modal" class="block text-[11px] font-medium text-gray-500 mb-0.5">Valor unitário (R$)</label>
+                                    <input type="number" id="toy-price-modal" min="0" step="0.01" placeholder="Unitário R$"
+                                        class="form-input w-full px-2 py-2 rounded-md" title="Valor unitário do brinquedo">
+                                </div>
+                                <div class="col-span-5">
+                                    <label for="toy-total-price-modal" class="block text-[11px] font-medium text-gray-500 mb-0.5">Valor total (R$)</label>
+                                    <input type="number" id="toy-total-price-modal" min="0" step="0.01" placeholder="Total R$"
+                                        class="form-input w-full px-2 py-2 rounded-md" title="Valor total (quantidade × unitário)">
+                                </div>
                                 <button type="button" id="add-toy-to-event-btn"
-                                    class="col-span-2 bg-indigo-500 text-white shrink-0 rounded-md hover:bg-indigo-600">Add</button>
+                                    class="col-span-2 py-2 border border-transparent bg-indigo-500 text-white shrink-0 rounded-md hover:bg-indigo-600 font-medium">Add</button>
                             </div>
                             <div id="selected-toys-list" class="mt-3 space-y-2 max-h-24 overflow-y-auto"></div>
                         </div>
@@ -2984,6 +3015,9 @@
                         <!-- INÍCIO DA MODIFICAÇÃO: Status de Pagamento -->
                         <div class="bg-gray-50 p-3 rounded-md space-y-3">
                             <h3 class="text-md font-semibold text-gray-800">Status Financeiro</h3>
+                            <p id="municipality-payment-hint" class="hidden text-xs text-cyan-800 bg-cyan-50 border border-cyan-200 rounded-md px-2.5 py-1.5">
+                                <i class="fas fa-landmark mr-1"></i><strong>Evento de Prefeitura:</strong> acompanhe se já foi emitido <strong>Contrato/OS</strong>, <strong>Nota Fiscal</strong> ou se está <strong>Faturado</strong>. Caso haja adiantamento, informe o valor ao lado.
+                            </p>
                             <div class="grid grid-cols-1 md:grid-cols-3 gap-4 items-center">
                                 <div>
                                     <label for="payment-status"
@@ -3250,10 +3284,25 @@
                 <div class="mb-3">
                     <label class="block text-sm font-medium text-gray-700 mb-1">Brinquedos</label>
                     <div class="grid grid-cols-12 gap-2">
-                        <select id="link-toy-select" class="form-input col-span-5 px-3 py-2 rounded-md text-sm"></select>
-                        <input type="number" id="link-toy-qty" min="1" value="1" class="form-input col-span-2 px-2 py-2 rounded-md text-sm" title="Qtd">
-                        <input type="number" id="link-toy-price" min="0" step="0.01" placeholder="R$" class="form-input col-span-3 px-2 py-2 rounded-md text-sm" title="Valor">
-                        <button type="button" id="link-add-toy-btn" class="col-span-2 bg-indigo-500 text-white rounded-md hover:bg-indigo-600 text-sm font-bold">+</button>
+                        <div class="col-span-9">
+                            <label for="link-toy-select" class="block text-[11px] font-medium text-gray-500 mb-0.5">Brinquedo</label>
+                            <select id="link-toy-select" class="form-input w-full px-3 py-2 rounded-md text-sm"></select>
+                        </div>
+                        <div class="col-span-3">
+                            <label for="link-toy-qty" class="block text-[11px] font-medium text-gray-500 mb-0.5">Qtd</label>
+                            <input type="number" id="link-toy-qty" min="1" value="1" class="form-input w-full px-2 py-2 rounded-md text-sm" title="Quantidade">
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-12 gap-2 mt-2 items-end">
+                        <div class="col-span-5">
+                            <label for="link-toy-price" class="block text-[11px] font-medium text-gray-500 mb-0.5">Valor unitário (R$)</label>
+                            <input type="number" id="link-toy-price" min="0" step="0.01" placeholder="Unitário R$" class="form-input w-full px-2 py-2 rounded-md text-sm" title="Valor unitário">
+                        </div>
+                        <div class="col-span-5">
+                            <label for="link-toy-total-price" class="block text-[11px] font-medium text-gray-500 mb-0.5">Valor total (R$)</label>
+                            <input type="number" id="link-toy-total-price" min="0" step="0.01" placeholder="Total R$" class="form-input w-full px-2 py-2 rounded-md text-sm" title="Valor total (quantidade × unitário)">
+                        </div>
+                        <button type="button" id="link-add-toy-btn" class="col-span-2 py-2 border border-transparent bg-indigo-500 text-white rounded-md hover:bg-indigo-600 text-sm font-bold">+</button>
                     </div>
                     <div id="link-toys-list" class="mt-3 space-y-2 max-h-32 overflow-y-auto"></div>
                 </div>
@@ -3631,6 +3680,105 @@
             const yourCompanySelectEl = document.getElementById('your-company-select');
             const toySelectModalEl = document.getElementById('toy-select-modal');
             const addToyToEventBtn = document.getElementById('add-toy-to-event-btn');
+
+            // Sincroniza em tempo real Quantidade × Valor unitário ↔ Valor total
+            const bindToyPriceSync = ({ qtyEl, unitEl, totalEl }) => {
+                if (!qtyEl || !unitEl || !totalEl) {
+                    return { reset: () => {}, resolveUnitPrice: () => NaN };
+                }
+                let lastEdited = 'unit';
+
+                const formatCalcValue = (num) => {
+                    const rounded = Math.round(num * 100) / 100;
+                    return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2);
+                };
+
+                const getValidQty = () => {
+                    const raw = String(qtyEl.value ?? '').trim();
+                    if (raw === '') return null;
+                    const parsed = parseInt(raw, 10);
+                    return (!Number.isNaN(parsed) && parsed >= 1) ? parsed : null;
+                };
+
+                const syncFromUnit = () => {
+                    const raw = String(unitEl.value ?? '').trim();
+                    if (raw === '') {
+                        totalEl.value = '';
+                        return;
+                    }
+                    const unit = parseFloat(raw);
+                    if (Number.isNaN(unit) || unit < 0) return;
+                    const qty = getValidQty();
+                    if (qty === null) return;
+                    totalEl.value = formatCalcValue(unit * qty);
+                };
+
+                const syncFromTotal = () => {
+                    const raw = String(totalEl.value ?? '').trim();
+                    if (raw === '') {
+                        unitEl.value = '';
+                        return;
+                    }
+                    const total = parseFloat(raw);
+                    if (Number.isNaN(total) || total < 0) return;
+                    const qty = getValidQty();
+                    if (qty === null) return;
+                    unitEl.value = formatCalcValue(total / qty);
+                };
+
+                unitEl.addEventListener('input', () => {
+                    lastEdited = 'unit';
+                    syncFromUnit();
+                });
+
+                totalEl.addEventListener('input', () => {
+                    lastEdited = 'total';
+                    syncFromTotal();
+                });
+
+                const onQtyChange = () => {
+                    if (lastEdited === 'total') {
+                        syncFromTotal();
+                    } else {
+                        syncFromUnit();
+                    }
+                };
+                qtyEl.addEventListener('input', onQtyChange);
+                qtyEl.addEventListener('change', onQtyChange);
+
+                return {
+                    reset: () => {
+                        lastEdited = 'unit';
+                        qtyEl.value = '1';
+                        unitEl.value = '';
+                        totalEl.value = '';
+                    },
+                    resolveUnitPrice: (qty) => {
+                        const unitRaw = String(unitEl.value ?? '').trim();
+                        if (unitRaw !== '') {
+                            return parseFloat(unitRaw);
+                        }
+                        const totalRaw = String(totalEl.value ?? '').trim();
+                        if (totalRaw !== '' && qty >= 1) {
+                            const total = parseFloat(totalRaw);
+                            return Number.isNaN(total) ? NaN : Math.round((total / qty) * 100) / 100;
+                        }
+                        return NaN;
+                    }
+                };
+            };
+
+            const eventToyPriceSync = bindToyPriceSync({
+                qtyEl: document.getElementById('toy-quantity-modal'),
+                unitEl: document.getElementById('toy-price-modal'),
+                totalEl: document.getElementById('toy-total-price-modal')
+            });
+
+            const linkToyPriceSync = bindToyPriceSync({
+                qtyEl: document.getElementById('link-toy-qty'),
+                unitEl: document.getElementById('link-toy-price'),
+                totalEl: document.getElementById('link-toy-total-price')
+            });
             const discountTypeEl = document.getElementById('discount-type');
             const discountValueEl = document.getElementById('discount-value');
             // INÍCIO DA MODIFICAÇÃO: Novos Elementos
@@ -5701,6 +5849,57 @@
                 && ['confirmed', 'quote'].includes(event.municipalityStatus) ? event.municipalityStatus : null;
             const municipalityBadge = (kind, label) => `<span class="municipality-badge municipality-${kind}"><i class="fas fa-landmark" aria-hidden="true"></i>${label}</span>`;
 
+            // === Status financeiros: Eventos Comuns vs. Prefeituras ===
+            const COMMON_PAYMENT_STATUSES = [
+                { value: 'Aguardando Sinal', icon: '⏳' },
+                { value: 'Sinal Pago', icon: '💸' },
+                { value: 'Pagamento Parcial', icon: '💳' },
+                { value: 'Pago Integralmente', icon: '✅' },
+                { value: 'Cancelado', icon: '❌' }
+            ];
+            const MUNICIPALITY_PAYMENT_STATUSES = [
+                { value: 'Aguardando Contrato/OS', icon: '⏳' },
+                { value: 'Contrato/OS Emitido', icon: '📄' },
+                { value: 'Nota Fiscal Emitida', icon: '🧾' },
+                { value: 'Faturado', icon: '🏛️' },
+                { value: 'Pagamento Parcial', icon: '💳' },
+                { value: 'Pago Integralmente', icon: '✅' },
+                { value: 'Cancelado', icon: '❌' }
+            ];
+            const MUNICIPALITY_STAGE_STATUSES = [
+                'Aguardando Contrato/OS',
+                'Contrato/OS Emitido',
+                'Nota Fiscal Emitida',
+                'Faturado'
+            ];
+
+            const isMunicipalityEvent = (event) => !!event && ['confirmed', 'quote'].includes(event.municipalityStatus);
+            const isMunicipalityFormSelected = () => ['confirmed', 'quote'].includes(document.getElementById('municipality-status')?.value);
+
+            const normalizePaymentStatusForMode = (status, isMunicipality, hasSignalReceived = false) => {
+                const list = isMunicipality ? MUNICIPALITY_PAYMENT_STATUSES : COMMON_PAYMENT_STATUSES;
+                if (status && list.some(opt => opt.value === status)) return status;
+                if (isMunicipality) {
+                    if (status === 'Sinal Pago') return 'Pagamento Parcial';
+                    return 'Aguardando Contrato/OS';
+                }
+                if (MUNICIPALITY_STAGE_STATUSES.includes(status)) {
+                    return hasSignalReceived ? 'Sinal Pago' : 'Aguardando Sinal';
+                }
+                return 'Aguardando Sinal';
+            };
+
+            const populatePaymentStatusSelect = (selectEl, isMunicipality, currentStatus, { withIcons = false, hasSignalReceived = false } = {}) => {
+                if (!selectEl) return;
+                const list = isMunicipality ? MUNICIPALITY_PAYMENT_STATUSES : COMMON_PAYMENT_STATUSES;
+                const target = normalizePaymentStatusForMode(currentStatus, isMunicipality, hasSignalReceived);
+                selectEl.innerHTML = list.map(opt => {
+                    const label = withIcons ? `${opt.icon} ${opt.value}` : opt.value;
+                    return `<option value="${opt.value}"${opt.value === target ? ' selected' : ''}>${label}</option>`;
+                }).join('');
+                selectEl.value = target;
+            };
+
             const renderCalendar = () => {
                 calendarBody.innerHTML = '';
 
@@ -6800,9 +6999,16 @@
 
             const getRelationStatusLabel = (event, b) => {
                 if (b.isQuote) return 'Em Orçamento';
-                const st = event.paymentStatus || 'Aguardando Sinal';
+                const st = event.paymentStatus || (b.isMunicipality ? 'Aguardando Contrato/OS' : 'Aguardando Sinal');
                 if (b.isFullyPaid || st === 'Pago Integralmente') return 'Pago Integral';
                 if (st === 'Pagamento Parcial') return 'Pagamento Parcial';
+                if (MUNICIPALITY_STAGE_STATUSES.includes(st)) {
+                    return b.monthPaid > 0 ? `${st} · Adiant.` : st;
+                }
+                if (b.isMunicipality) {
+                    if (st === 'Sinal Pago' || b.monthPaid > 0) return 'Adiantamento · Falta saldo';
+                    return 'Aguardando Contrato/OS';
+                }
                 if (st === 'Sinal Pago' || b.monthPaid > 0) return 'Sinal Pago · Falta saldo';
                 return 'Aguardando Sinal';
             };
@@ -6977,7 +7183,13 @@
                         statusBadge = `<span class="badge" style="background: rgba(6,182,212,0.10); color: #0891b2; border: 1px dashed rgba(8,145,178,0.40)">${stLabel}</span>`;
                     } else if (b.isFullyPaid) {
                         statusBadge = `<span class="badge badge-success">${stLabel}</span>`;
-                    } else if (stLabel === 'Pagamento Parcial' || stLabel.startsWith('Sinal Pago')) {
+                    } else if (stLabel.startsWith('Contrato/OS Emitido')) {
+                        statusBadge = `<span class="badge" style="background: rgba(99,102,241,0.12); color: #4f46e5; border: 1px solid rgba(99,102,241,0.28)">${stLabel}</span>`;
+                    } else if (stLabel.startsWith('Nota Fiscal Emitida')) {
+                        statusBadge = `<span class="badge" style="background: rgba(8,145,178,0.12); color: #0e7490; border: 1px solid rgba(8,145,178,0.28)">${stLabel}</span>`;
+                    } else if (stLabel.startsWith('Faturado')) {
+                        statusBadge = `<span class="badge" style="background: rgba(124,58,237,0.12); color: #6d28d9; border: 1px solid rgba(124,58,237,0.28)">${stLabel}</span>`;
+                    } else if (stLabel === 'Pagamento Parcial' || stLabel.startsWith('Sinal Pago') || stLabel.startsWith('Adiantamento')) {
                         statusBadge = `<span class="badge badge-info">${stLabel}</span>`;
                     } else {
                         statusBadge = `<span class="badge badge-warning">${stLabel}</span>`;
@@ -7145,28 +7357,55 @@
 
             // INÍCIO DA MODIFICAÇÃO: Helper para Status de Pagamento
             const getPaymentStatusHtml = (event) => {
-                let statusClass = '';
-                let statusText = event.paymentStatus || 'Aguardando Sinal';
+                const isMuni = isMunicipalityEvent(event);
+                const sig = Number(event.signalAmount) || 0;
+                const advSuffix = sig > 0
+                    ? (event.signalReceived
+                        ? ` · Adiant. ${formatCurrency(sig)}`
+                        : ` · Adiant. previsto (${formatCurrency(sig)})`)
+                    : '';
 
-                switch (statusText) {
+                let statusClass = '';
+                let rawStatus = event.paymentStatus || (isMuni ? 'Aguardando Contrato/OS' : 'Aguardando Sinal');
+                if (isMuni && rawStatus === 'Aguardando Sinal') {
+                    rawStatus = 'Aguardando Contrato/OS';
+                }
+                let statusText = rawStatus;
+
+                switch (rawStatus) {
                     case 'Aguardando Sinal':
                         statusClass = 'status-aguardando';
                         break;
+                    case 'Aguardando Contrato/OS':
+                        statusClass = 'status-aguardando';
+                        statusText = `Aguardando Contrato/OS${advSuffix}`;
+                        break;
+                    case 'Contrato/OS Emitido':
+                        statusClass = 'status-contrato';
+                        statusText = `Contrato/OS Emitido${advSuffix}`;
+                        break;
+                    case 'Nota Fiscal Emitida':
+                        statusClass = 'status-nf';
+                        statusText = `Nota Fiscal Emitida${advSuffix}`;
+                        break;
+                    case 'Faturado':
+                        statusClass = 'status-faturado';
+                        statusText = `Faturado${advSuffix}`;
+                        break;
                     case 'Sinal Pago': {
                         statusClass = 'status-sinal';
-                        const sig = Number(event.signalAmount) || 0;
+                        const labelWord = isMuni ? 'Adiantamento' : 'Sinal';
                         statusText = event.signalReceived
-                            ? (sig > 0 ? `Sinal Pago (${formatCurrency(sig)})` : 'Sinal Recebido')
-                            : 'Sinal (Pendente)';
+                            ? (sig > 0 ? `${labelWord} Pago (${formatCurrency(sig)})` : `${labelWord} Recebido`)
+                            : `${labelWord} (Pendente)`;
                         break;
                     }
                     case 'Pagamento Parcial': {
                         statusClass = 'status-parcial';
-                        const paidAmt = Number(event.signalAmount) || 0;
                         const totAmt = Number(event.price) || 0;
-                        const remAmt = Math.max(totAmt - paidAmt, 0);
-                        statusText = paidAmt > 0
-                            ? `Pagamento Parcial (${formatCurrency(paidAmt)} pago · falta ${formatCurrency(remAmt)})`
+                        const remAmt = Math.max(totAmt - sig, 0);
+                        statusText = sig > 0
+                            ? `Pagamento Parcial (${formatCurrency(sig)} pago · falta ${formatCurrency(remAmt)})`
                             : 'Pagamento Parcial';
                         break;
                     }
@@ -7194,11 +7433,15 @@
                         const toyName = toyCatalogue ? toyCatalogue.name : (eventToy.name || 'Brinquedo');
 
                         const toyPrice = (eventToy.price !== undefined && eventToy.price !== null) ? eventToy.price : (eventToy.valor || 0);
+                        const qty = eventToy.quantity || 1;
+                        const priceDisplay = qty > 1
+                            ? `${formatCurrency(toyPrice)} un. · Total: <strong>${formatCurrency(toyPrice * qty)}</strong>`
+                            : formatCurrency(toyPrice);
 
                         const itemEl = document.createElement('div');
                         itemEl.className = 'flex justify-between items-center bg-gray-100 p-2 rounded-md text-sm';
                         itemEl.innerHTML = `
-                            <span>${toyName} (x${eventToy.quantity}) - ${formatCurrency(toyPrice)}</span>
+                            <span>${toyName} (x${qty}) — ${priceDisplay}</span>
                             <button type="button" data-id="${eventToy.id}" data-price="${toyPrice}" class="remove-toy-from-event-btn text-red-500 hover:text-red-700"><i class="fas fa-times"></i></button>
                         `;
                         listEl.appendChild(itemEl);
@@ -8915,13 +9158,7 @@
                                 <div class="conclude-payment-grid" id="conclude-payment-grid">
                                     <!-- preenchido por updatePaymentDisplay() -->
                                 </div>
-                                <select class="conclude-payment-select" id="conclude-payment-status">
-                                    <option value="Aguardando Sinal" ${event.paymentStatus === 'Aguardando Sinal' ? 'selected' : ''}>⏳ Aguardando Sinal</option>
-                                    <option value="Sinal Pago" ${event.paymentStatus === 'Sinal Pago' ? 'selected' : ''}>💸 Sinal Pago</option>
-                                    <option value="Pagamento Parcial" ${event.paymentStatus === 'Pagamento Parcial' ? 'selected' : ''}>💳 Pagamento Parcial</option>
-                                    <option value="Pago Integralmente" ${isPaidFull ? 'selected' : ''}>✅ Pago Integralmente</option>
-                                    <option value="Cancelado" ${isCancelled ? 'selected' : ''}>❌ Cancelado</option>
-                                </select>
+                                <select class="conclude-payment-select" id="conclude-payment-status"></select>
                             </section>
 
                             ${ticketResultHtml}
@@ -8957,10 +9194,17 @@
                 // - Pago Integralmente: só Total, marcado como quitado
                 // - Cancelado: aviso simples
                 // - Aguardando Sinal: Total + Restante (sem mostrar "sinal recebido = 0")
-                // - Sinal Pago: Total + Sinal + Restante
+                // - Sinal Pago / Pagamento Parcial / etapas de Prefeitura: Total + Pago/Adiantamento + Restante
                 const paymentGrid = overlay.querySelector('#conclude-payment-grid');
                 const paymentSelect = overlay.querySelector('#conclude-payment-status');
-                let currentPaidAmount = sinal;
+                const isMuniConclude = isMunicipalityEvent(event);
+                populatePaymentStatusSelect(paymentSelect, isMuniConclude, event.paymentStatus, {
+                    withIcons: true,
+                    hasSignalReceived: !!event.signalReceived
+                });
+                let currentPaidAmount = (isMuniConclude && !event.signalReceived && event.paymentStatus !== 'Pagamento Parcial' && event.paymentStatus !== 'Sinal Pago')
+                    ? 0
+                    : sinal;
                 const updatePaymentDisplay = () => {
                     const status = paymentSelect.value;
                     if (status === 'Pago Integralmente') {
@@ -8983,8 +9227,12 @@
                         `;
                         return;
                     }
-                    if (status === 'Pagamento Parcial' || status === 'Sinal Pago') {
+                    const isMuniStage = isMuniConclude && MUNICIPALITY_STAGE_STATUSES.includes(status);
+                    if (status === 'Pagamento Parcial' || status === 'Sinal Pago' || isMuniStage) {
                         const rem = Math.max(total - currentPaidAmount, 0);
+                        const paidFieldLabel = status === 'Pagamento Parcial'
+                            ? 'Valor já pago (R$)'
+                            : (isMuniStage ? 'Adiantamento recebido (R$)' : 'Sinal recebido (R$)');
                         paymentGrid.style.gridTemplateColumns = 'repeat(3, 1fr)';
                         paymentGrid.innerHTML = `
                             <div class="conclude-payment-cell">
@@ -8992,7 +9240,7 @@
                                 <div class="value">${formatCurrency(total)}</div>
                             </div>
                             <div class="conclude-payment-cell">
-                                <div class="label">${status === 'Pagamento Parcial' ? 'Valor já pago (R$)' : 'Sinal recebido (R$)'}</div>
+                                <div class="label">${paidFieldLabel}</div>
                                 <input type="number" id="conclude-paid-amount" min="0" step="0.01" value="${currentPaidAmount}"
                                     style="width:100%;margin-top:2px;border:1px solid #cbd5e1;border-radius:6px;padding:3px 6px;font-weight:700;font-size:0.9rem;color:#0f172a;background:#fff;">
                             </div>
@@ -9409,8 +9657,13 @@
                     } : {};
 
                     const isPartialOrSignal = newStatus === 'Pagamento Parcial' || newStatus === 'Sinal Pago';
-                    const nextSignalAmount = isPartialOrSignal ? currentPaidAmount : (Number(event.signalAmount) || 0);
-                    const nextSignalReceived = newStatus === 'Pago Integralmente' || isPartialOrSignal ? true : event.signalReceived;
+                    const isMuniStageOnSave = isMuniConclude && MUNICIPALITY_STAGE_STATUSES.includes(newStatus);
+                    const nextSignalAmount = (isPartialOrSignal || isMuniStageOnSave)
+                        ? currentPaidAmount
+                        : (Number(event.signalAmount) || 0);
+                    const nextSignalReceived = newStatus === 'Pago Integralmente' || isPartialOrSignal
+                        ? true
+                        : (isMuniStageOnSave ? currentPaidAmount > 0 : event.signalReceived);
 
                     const updatedEvent = {
                         ...event,
@@ -9592,18 +9845,18 @@
                     price: it.price ?? null
                 }));
 
-                // status volta pra null (ativo); paymentStatus volta pra "Aguardando Sinal"
-                // por padrão (operador pode ajustar manualmente depois)
+                // status volta pra null (ativo); paymentStatus volta pro status inicial adequado (prefeitura vs comum)
+                const defaultReactivatedStatus = isMunicipalityEvent(event) ? 'Aguardando Contrato/OS' : 'Aguardando Sinal';
                 const result = await api.salvarEvento({
                     ...event,
                     status: null,
-                    paymentStatus: 'Aguardando Sinal',
+                    paymentStatus: defaultReactivatedStatus,
                     items: eventItems
                 });
                 if (result && (result.success || result.data)) {
                     const idx = events.findIndex(e => e.id === eventId);
                     if (idx >= 0) {
-                        events[idx] = { ...events[idx], status: null, paymentStatus: 'Aguardando Sinal' };
+                        events[idx] = { ...events[idx], status: null, paymentStatus: defaultReactivatedStatus };
                     }
                     renderAll();
                     if (selectedDate) renderDayEvents(selectedDate);
@@ -10383,9 +10636,9 @@
                 updateContractPaymentCounter();
                 paymentDetailsTextarea.value = sourceEvent.paymentDetails || '';
 
-                document.getElementById('payment-status').value = 'Aguardando Sinal';
                 document.getElementById('signal-amount').value = sourceEvent.signalAmount || 0;
                 document.getElementById('signal-received').checked = false;
+                syncPaymentStatusSelectForForm(isMunicipalityFormSelected() ? 'Aguardando Contrato/OS' : 'Aguardando Sinal', false);
                 syncPaymentFormLabels(false);
                 setupContractSection(null);
 
@@ -10516,7 +10769,8 @@
                 document.getElementById('meeting-observations').value = '';
                 setAgendamentoType('event');
                 setMunicipalityForm('municipality-status', eventToEdit, !!dayEditContext);
-                // Limpa campos do form de locação externa
+                // Limpa campos do form de brinquedos e locação externa
+                eventToyPriceSync.reset();
                 ['external-rental-desc', 'external-rental-supplier', 'external-rental-cost', 'external-rental-price'].forEach(id => {
                     const el = document.getElementById(id);
                     if (el) el.value = '';
@@ -10604,9 +10858,9 @@
                     // INÍCIO DA MODIFICAÇÃO: Carregar novos campos
                     deliveryFeeEl.value = eventToEdit.deliveryFee || 0;
                     document.getElementById('event-monitor').value = eventToEdit.monitor || '';
-                    document.getElementById('payment-status').value = eventToEdit.paymentStatus || 'Aguardando Sinal';
                     document.getElementById('signal-amount').value = eventToEdit.signalAmount || 0;
                     document.getElementById('signal-received').checked = eventToEdit.signalReceived || false;
+                    syncPaymentStatusSelectForForm(eventToEdit.paymentStatus, !!eventToEdit.signalReceived);
                     document.getElementById('event-cep').value = eventToEdit.cep || '';
                     document.getElementById('event-complemento').value = eventToEdit.complemento || '';
                     document.getElementById('event-referencia').value = eventToEdit.referencia || '';
@@ -10679,6 +10933,7 @@
                     // Novo evento: sem data de término ainda → seletor de dias começa oculto/limpo
                     renderMultiDaySelector([]);
                     mainTimeSlotsCtrl.clear();
+                    syncPaymentStatusSelectForForm('Aguardando Sinal', false);
                 }
 
                 // === Modo "somente este dia": carrega os itens/horário do dia e ajusta a UI ===
@@ -11554,8 +11809,7 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                     sel.appendChild(opt);
                 });
 
-                document.getElementById('link-toy-qty').value = 1;
-                document.getElementById('link-toy-price').value = '';
+                linkToyPriceSync.reset();
                 document.getElementById('modal-link-cadastro').classList.remove('hidden');
             };
 
@@ -11565,12 +11819,18 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                     list.innerHTML = '<p class="text-sm text-center text-gray-400 py-2">Nenhum brinquedo adicionado.</p>';
                     return;
                 }
-                list.innerHTML = linkCadastroToys.map((t, i) => `
+                list.innerHTML = linkCadastroToys.map((t, i) => {
+                    const qty = t.quantity || 1;
+                    const priceDisplay = qty > 1
+                        ? `${formatCurrency(t.price)} un. · Total: <strong>${formatCurrency(t.price * qty)}</strong>`
+                        : formatCurrency(t.price);
+                    return `
                     <div class="flex justify-between items-center bg-gray-100 p-2 rounded-md text-sm">
-                        <span>${t.name} (x${t.quantity}) - ${formatCurrency(t.price)}</span>
+                        <span>${t.name} (x${qty}) — ${priceDisplay}</span>
                         <button type="button" data-idx="${i}" class="link-remove-toy text-red-500 hover:text-red-700"><i class="fas fa-times"></i></button>
                     </div>
-                `).join('');
+                `;
+                }).join('');
                 list.querySelectorAll('.link-remove-toy').forEach(btn => {
                     btn.addEventListener('click', () => {
                         linkCadastroToys.splice(parseInt(btn.dataset.idx), 1);
@@ -11663,8 +11923,9 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
             document.getElementById('link-add-toy-btn').addEventListener('click', () => {
                 const sel = document.getElementById('link-toy-select');
                 const toyId = parseFloat(sel.value);
-                const qty = parseInt(document.getElementById('link-toy-qty').value) || 1;
-                const price = parseFloat(document.getElementById('link-toy-price').value) || 0;
+                const qty = parseInt(document.getElementById('link-toy-qty').value, 10) || 1;
+                const resolvedPrice = linkToyPriceSync.resolveUnitPrice(qty);
+                const price = Number.isNaN(resolvedPrice) ? 0 : resolvedPrice;
                 if (!toyId) { showToast('Selecione um brinquedo.', true); return; }
                 const toy = toys.find(t => t.id === toyId);
                 if (!toy) return;
@@ -11678,8 +11939,7 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                 renderLinkToysList();
                 updateLinkTotalPrice();
                 sel.value = '';
-                document.getElementById('link-toy-qty').value = 1;
-                document.getElementById('link-toy-price').value = '';
+                linkToyPriceSync.reset();
             });
 
             const closeLinkCadastroModal = () => {
@@ -12094,6 +12354,7 @@ ${contratoDiasLinhas}
                     ? `\n- Equipamentos Adicionais: + ${formatCurrency(extRentalsContractTotal)}`
                     : '';
 
+                const isMuniContract = isMunicipalityEvent(event);
                 const financePromptSection = `
 - **VALORES:**
 - Subtotal (Brinquedos): ${formatCurrency(subtotal)}${extContractLine}
@@ -12103,8 +12364,8 @@ ${contratoDiasLinhas}
 
 - **STATUS FINANCEIRO:**
 - Status Atual: ${event.paymentStatus}
-- Valor do Sinal: ${formatCurrency(event.signalAmount)}
-- Sinal Recebido: ${event.signalReceived ? 'Sim' : 'Não'}
+- ${isMuniContract ? 'Valor do Adiantamento' : 'Valor do Sinal'}: ${formatCurrency(event.signalAmount)}
+- ${isMuniContract ? 'Adiantamento Recebido' : 'Sinal Recebido'}: ${event.signalReceived ? 'Sim' : 'Não'}
 `;
 
                 // Mesma fonte do contrato que o cliente assina no link: se este documento usasse
@@ -12282,18 +12543,50 @@ CLÁUSULAS OBRIGATÓRIAS (use exatamente estes títulos como "## CLÁUSULA ... �
                 // --- FIM DA MODIFICAÇÃO ---
             });
 
+            function syncPaymentStatusSelectForForm(preferredStatus, hasSignalReceived) {
+                const selectEl = document.getElementById('payment-status');
+                if (!selectEl) return;
+                const isMuni = isMunicipalityFormSelected();
+                const current = preferredStatus !== undefined ? preferredStatus : selectEl.value;
+                const received = hasSignalReceived !== undefined
+                    ? hasSignalReceived
+                    : !!document.getElementById('signal-received')?.checked;
+                populatePaymentStatusSelect(selectEl, isMuni, current, {
+                    withIcons: false,
+                    hasSignalReceived: received
+                });
+            }
+
             function syncPaymentFormLabels(autoCheckReceived = false) {
-                const st = document.getElementById('payment-status')?.value || 'Aguardando Sinal';
+                const isMuni = isMunicipalityFormSelected();
+                const st = document.getElementById('payment-status')?.value || (isMuni ? 'Aguardando Contrato/OS' : 'Aguardando Sinal');
                 const amtLbl = document.getElementById('signal-amount-label');
                 const recLbl = document.getElementById('signal-received-label');
                 const recChk = document.getElementById('signal-received');
-                if (amtLbl) amtLbl.textContent = st === 'Pagamento Parcial' ? 'Valor Já Pago (R$)' : 'Valor do Sinal (R$)';
-                if (recLbl) recLbl.textContent = st === 'Pagamento Parcial' ? 'Valor Recebido?' : 'Sinal Recebido?';
+                const muniHint = document.getElementById('municipality-payment-hint');
+
+                if (muniHint) muniHint.classList.toggle('hidden', !isMuni);
+
+                if (st === 'Pagamento Parcial') {
+                    if (amtLbl) amtLbl.textContent = 'Valor Já Pago (R$)';
+                    if (recLbl) recLbl.textContent = 'Valor Recebido?';
+                } else if (isMuni) {
+                    if (amtLbl) amtLbl.textContent = 'Valor do Adiantamento (R$)';
+                    if (recLbl) recLbl.textContent = 'Adiantamento Recebido?';
+                } else {
+                    if (amtLbl) amtLbl.textContent = 'Valor do Sinal (R$)';
+                    if (recLbl) recLbl.textContent = 'Sinal Recebido?';
+                }
+
                 if (autoCheckReceived && recChk && (st === 'Pagamento Parcial' || st === 'Sinal Pago')) {
                     recChk.checked = true;
                 }
             }
             document.getElementById('payment-status')?.addEventListener('change', () => syncPaymentFormLabels(true));
+            document.getElementById('municipality-status')?.addEventListener('change', () => {
+                syncPaymentStatusSelectForForm();
+                syncPaymentFormLabels(false);
+            });
 
             if (todayMonthBtn) {
                 todayMonthBtn.addEventListener('click', () => {
@@ -12468,8 +12761,8 @@ CLÁUSULAS OBRIGATÓRIAS (use exatamente estes títulos como "## CLÁUSULA ... �
 
             addToyToEventBtn.addEventListener('click', () => {
                 const selectedToyId = parseInt(toySelectModalEl.value);
-                const quantity = parseInt(document.getElementById('toy-quantity-modal').value);
-                const price = parseFloat(document.getElementById('toy-price-modal').value);
+                const quantity = parseInt(document.getElementById('toy-quantity-modal').value, 10);
+                const price = eventToyPriceSync.resolveUnitPrice(quantity);
                 // INÍCIO DA MODIFICAÇÃO: Usar campo de data visível
                 const eventDate = document.getElementById('event-date-visible').value ||
                     document.getElementById('event-date').value;
@@ -12575,8 +12868,7 @@ CLÁUSULAS OBRIGATÓRIAS (use exatamente estes títulos como "## CLÁUSULA ... �
 
                 // Limpa campos
                 toySelectModalEl.value = '';
-                document.getElementById('toy-quantity-modal').value = '1';
-                document.getElementById('toy-price-modal').value = '';
+                eventToyPriceSync.reset();
 
                 showToast(`${selectedToy.name} adicionado!`, false);
             });
