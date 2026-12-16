@@ -222,13 +222,14 @@ function buildEventFields(evt, userId) {
         throw err;
     }
 
+    const isMultiDay = !!(evt.date && evt.endDate && evt.endDate > evt.date);
     let resolvedStartTime = evt.startTime;
     let resolvedEndTime = evt.endTime;
     let resolvedTimeSlots;
     if (evt.eventType === 'meeting') {
         resolvedTimeSlots = null;
     } else if (evt.timeSlots !== undefined) {
-        const norm = reservations.normalizeTimeSlots(evt.timeSlots, evt.startTime, evt.endTime);
+        const norm = reservations.normalizeTimeSlots(evt.timeSlots, evt.startTime, evt.endTime, { allowContinuous: isMultiDay });
         if (norm.error) {
             const err = new Error(norm.error);
             err.status = 400;
@@ -801,10 +802,23 @@ async function updatePublicEvent(id, d, meta = {}) {
         throw err;
     }
 
-    // Cliente pode propor nova data/horário (inclusive horários escalonados) — admin confirma depois.
+    // Cliente pode propor nova data/horário (inclusive horários escalonados ou contínuos) — admin confirma depois.
     if (d.date) updateData.date = d.date;
+    const nextDate = updateData.date || before.date;
+    if (d.endDate !== undefined) {
+        const { endDate, error } = normalizeDateRange(nextDate, d.endDate);
+        if (error) {
+            const err = new Error(error);
+            err.status = 400;
+            throw err;
+        }
+        updateData.endDate = endDate;
+    }
+    const nextEndDate = updateData.endDate !== undefined ? updateData.endDate : before.endDate;
+    const isMultiDay = !!(nextDate && nextEndDate && nextEndDate > nextDate);
+
     if (d.timeSlots !== undefined) {
-        const norm = reservations.normalizeTimeSlots(d.timeSlots, d.startTime, d.endTime);
+        const norm = reservations.normalizeTimeSlots(d.timeSlots, d.startTime, d.endTime, { allowContinuous: isMultiDay });
         if (norm.error) {
             const err = new Error(norm.error);
             err.status = 400;
@@ -823,19 +837,7 @@ async function updatePublicEvent(id, d, meta = {}) {
     if (d.eventLat !== undefined) updateData.eventLat = d.eventLat;
     if (d.eventLng !== undefined) updateData.eventLng = d.eventLng;
 
-    const nextDate = updateData.date || before.date;
-    if (d.endDate !== undefined) {
-        const { endDate, error } = normalizeDateRange(nextDate, d.endDate);
-        if (error) {
-            const err = new Error(error);
-            err.status = 400;
-            throw err;
-        }
-        updateData.endDate = endDate;
-    }
-
     // Se a faixa mudou, dias excluídos que ficaram fora dela deixam de fazer sentido.
-    const nextEndDate = updateData.endDate !== undefined ? updateData.endDate : before.endDate;
     if (before.excludedDates && (nextDate !== before.date || nextEndDate !== before.endDate)) {
         updateData.excludedDates = pruneExcludedDates(before.excludedDates, nextDate, nextEndDate);
     }
@@ -971,16 +973,19 @@ async function listPublicToys() {
 async function checkAvailability({ date, endDate, startTime, endTime, timeSlots, excludeEventId }) {
     if (!date) return { available: false, reason: 'Data obrigatória' };
 
+    const isMultiDay = !!(date && endDate && endDate > date);
     let effStart = startTime;
     let effEnd = endTime;
+    let norm = null;
     if (timeSlots !== undefined && timeSlots !== null && timeSlots !== '') {
-        const norm = reservations.normalizeTimeSlots(timeSlots, startTime, endTime);
+        norm = reservations.normalizeTimeSlots(timeSlots, startTime, endTime, { allowContinuous: isMultiDay });
         if (norm.error) return { available: false, reason: norm.error };
         if (norm.slots.length > 0) {
             effStart = norm.startTime;
             effEnd = norm.endTime;
         }
     }
+    const isContinuous = !!(isMultiDay && (norm?.isContinuous || (!norm?.handled && effStart && effEnd && effEnd <= effStart)));
 
     // Rota pública e sem auth: nunca enumere uma faixa arbitrária vinda da query.
     if (countDaysInRange(date, endDate) > MAX_DIAS_PERIODO) {
@@ -1010,8 +1015,10 @@ async function checkAvailability({ date, endDate, startTime, endTime, timeSlots,
         }
     });
 
-    const conflicts = requested.filter(iso => {
-        const request = { start: `${iso}T${effStart || '00:00'}`, end: `${iso}T${effEnd || '24:00'}` };
+    const conflicts = requested.filter((iso, idx) => {
+        const reqStart = (isContinuous && requested.length >= 2) ? (idx === 0 ? (effStart || '00:00') : '00:00') : (effStart || '00:00');
+        const reqEnd = (isContinuous && requested.length >= 2) ? (idx === requested.length - 1 ? (effEnd || '24:00') : '24:00') : (effEnd || '24:00');
+        const request = { start: `${iso}T${reqStart}`, end: `${iso}T${reqEnd}` };
         return candidates.some(e => reservations.intervals(e).some(i => reservations.overlap(request, i)));
     });
     if (!conflicts.length) return { available: true };

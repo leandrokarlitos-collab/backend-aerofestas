@@ -374,3 +374,144 @@ test('EventService.checkAvailability considera envelope contínuo de timeSlots n
     // O envelope 08:00–17:00 colide com o evento 12:00–13:30
     assert.equal(res.available, false);
 });
+
+// --- TESTES DE PERÍODO CONTÍNUO MULTI-DIA (ex.: 24/12 17:00 → 26/12 09:00) ---
+
+test('normalizeTimeSlots contínuo aceita 17:00 → 09:00 em multi-dia e rejeita em 1 dia', () => {
+    const ok = R.normalizeTimeSlots({ mode: 'continuous' }, '17:00', '09:00', { allowContinuous: true, continuous: true });
+    assert.equal(ok.error, null);
+    assert.equal(ok.isContinuous, true);
+    assert.equal(ok.startTime, '17:00');
+    assert.equal(ok.endTime, '09:00');
+    assert.deepEqual(JSON.parse(ok.timeSlots), { mode: 'continuous' });
+
+    // Mesmo se timeSlots vier null/array em multi-dia, endTime <= startTime vira contínuo quando allowContinuous=true
+    const autoMulti = R.normalizeTimeSlots([{ startTime: '17:00', endTime: '09:00' }], undefined, undefined, { allowContinuous: true });
+    assert.equal(autoMulti.error, null);
+    assert.equal(autoMulti.isContinuous, true);
+    assert.deepEqual(JSON.parse(autoMulti.timeSlots), { mode: 'continuous' });
+
+    // Em evento de 1 dia (allowContinuous=false), 17:00 → 09:00 continua sendo rejeitado
+    const singleDayErr = R.normalizeTimeSlots({ mode: 'continuous' }, '17:00', '09:00', { allowContinuous: false });
+    assert.match(singleDayErr.error, /após o início/);
+});
+
+test('localIntervals e reserved reservam continuamente de 24/12 17:00 até 26/12 09:00', () => {
+    const continuousEv = {
+        id: 700,
+        date: '2026-12-24',
+        endDate: '2026-12-26',
+        startTime: '17:00',
+        endTime: '09:00',
+        timeSlots: JSON.stringify({ mode: 'continuous' }),
+        items: [{ toyId: 7, quantity: 1 }]
+    };
+
+    const intervals = R.localIntervals(continuousEv);
+    assert.equal(intervals.length, 3);
+    assert.equal(intervals[0].start, '2026-12-24T17:00');
+    assert.equal(intervals[0].end, '2026-12-24T24:00');
+    assert.equal(intervals[1].start, '2026-12-25T00:00');
+    assert.equal(intervals[1].end, '2026-12-25T24:00');
+    assert.equal(intervals[2].start, '2026-12-26T00:00');
+    assert.equal(intervals[2].end, '2026-12-26T09:00');
+
+    // Antes das 17:00 do dia 24 está livre
+    assert.equal(R.reserved(7, request('2026-12-24T10:00', '2026-12-24T17:00'), [continuousEv]), 0);
+    // Noite do dia 24, dia 25 inteiro e madrugada do dia 26 até 09:00 estão ocupados
+    assert.equal(R.reserved(7, request('2026-12-24T18:00', '2026-12-24T22:00'), [continuousEv]), 1);
+    assert.equal(R.reserved(7, request('2026-12-25T10:00', '2026-12-25T18:00'), [continuousEv]), 1);
+    assert.equal(R.reserved(7, request('2026-12-26T07:00', '2026-12-26T09:00'), [continuousEv]), 1);
+    // A partir das 09:00 do dia 26 está livre
+    assert.equal(R.reserved(7, request('2026-12-26T09:00', '2026-12-26T15:00'), [continuousEv]), 0);
+});
+
+test('formatTimeSlots formata período contínuo no geral e por dia específico', () => {
+    const continuousEv = {
+        date: '2026-12-24',
+        endDate: '2026-12-26',
+        startTime: '17:00',
+        endTime: '09:00',
+        timeSlots: JSON.stringify({ mode: 'continuous' })
+    };
+    assert.equal(R.formatTimeSlots(continuousEv, 'short'), '24/12 às 17:00 até 26/12 às 09:00');
+    assert.equal(R.formatTimeSlots(continuousEv, 'contract'), 'com início em 24/12 às 17:00 e término em 26/12 às 09:00');
+    assert.equal(R.formatTimeSlots(continuousEv, 'short', '2026-12-24'), 'Início às 17:00 (até 26/12 às 09:00)');
+    assert.equal(R.formatTimeSlots(continuousEv, 'short', '2026-12-25'), 'Contínuo (24/12 17:00 → 26/12 09:00)');
+    assert.equal(R.formatTimeSlots(continuousEv, 'short', '2026-12-26'), 'Até às 09:00 (desde 24/12 às 17:00)');
+});
+
+test('EventService.upsertEvent e checkAvailability suportam período contínuo multi-dia', async () => {
+    let upsertedData = null;
+    const service = serviceWith({
+        event: {
+            findUnique: async () => null,
+            findMany: async () => [],
+            aggregate: async () => ({ _max: { code: 1000 } }),
+            upsert: async ({ create }) => { upsertedData = create; return { ...create, items: [], externalRentals: [], route: null, assignments: [] }; }
+        },
+        toy: { findMany: async () => [{ id: 7, name: 'Castelo', quantity: 1 }] }
+    });
+
+    await service.upsertEvent({
+        date: '2026-12-24',
+        endDate: '2026-12-26',
+        startTime: '17:00',
+        endTime: '09:00',
+        timeSlots: JSON.stringify({ mode: 'continuous' }),
+        items: [{ id: 7, quantity: 1, price: 520 }],
+        subtotal: 520,
+        price: 520
+    }, { id: 'admin-1' });
+
+    assert.equal(upsertedData.startTime, '17:00');
+    assert.equal(upsertedData.endTime, '09:00');
+    assert.deepEqual(JSON.parse(upsertedData.timeSlots), { mode: 'continuous' });
+
+    // Disponibilidade contra um evento já existente no dia 25/12 (meio do período)
+    const availService = serviceWith({
+        event: {
+            findMany: async () => [{
+                id: 801,
+                date: '2026-12-25',
+                endDate: null,
+                startTime: '10:00',
+                endTime: '14:00',
+                timeSlots: null,
+                eventType: 'event'
+            }]
+        }
+    });
+    const clash = await availService.checkAvailability({
+        date: '2026-12-24',
+        endDate: '2026-12-26',
+        startTime: '17:00',
+        endTime: '09:00',
+        timeSlots: JSON.stringify({ mode: 'continuous' })
+    });
+    assert.equal(clash.available, false);
+    assert.deepEqual(clash.conflictDates, ['2026-12-25']);
+
+    // Livre no dia 26 após 09:00 quando o evento anterior só ocupa 26/12 10:00–14:00
+    const availServiceEndFree = serviceWith({
+        event: {
+            findMany: async () => [{
+                id: 802,
+                date: '2026-12-26',
+                endDate: null,
+                startTime: '10:00',
+                endTime: '14:00',
+                timeSlots: null,
+                eventType: 'event'
+            }]
+        }
+    });
+    const okEnd = await availServiceEndFree.checkAvailability({
+        date: '2026-12-24',
+        endDate: '2026-12-26',
+        startTime: '17:00',
+        endTime: '09:00',
+        timeSlots: JSON.stringify({ mode: 'continuous' })
+    });
+    assert.equal(okEnd.available, true);
+});

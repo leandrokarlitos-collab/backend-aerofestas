@@ -259,6 +259,13 @@
                         <input type="time" id="event-end" class="form-input w-full px-2 py-1.5 rounded-md bg-white text-sm font-semibold" style="min-height: 44px">
                     </div>
                     <div id="event-extra-time-slots" class="mt-2 space-y-2"></div>
+                    <label id="event-continuous-time-wrap" class="hidden flex items-center gap-2 mt-2 cursor-pointer select-none py-0.5">
+                        <input type="checkbox" id="event-continuous-time" class="w-4 h-4 accent-indigo-600 shrink-0">
+                        <span class="text-[11px] font-semibold text-indigo-700">Contínuo do 1º ao último dia</span>
+                    </label>
+                    <p id="event-continuous-note" class="hidden text-[10px] text-indigo-700 font-medium mt-1">
+                        <i class="fa-solid fa-clock mr-1"></i>Início no 1º dia até o término no último dia.
+                    </p>
                     <p id="event-staggered-note" class="hidden text-[10px] text-indigo-700 font-medium mt-1.5">
                         <i class="fa-solid fa-layer-group mr-1"></i>Horário escalonado (vários turnos no dia).
                     </p>
@@ -620,6 +627,7 @@
             originalStart: null,
             originalEnd: null,
             originalSlots: [],   // blocos de horário combinados pela equipe (escalonado ou único)
+            originalContinuous: false,
             dayTimeOverrides: null, // overrides de horário por dia (multi-dia), somente leitura para o contrato
             excludedDates: [],   // dias que a equipe removeu do intervalo (o cliente não edita)
             subtotal: 0,
@@ -833,8 +841,20 @@
         ];
         function numeroPorExtenso(n) { return NUMEROS_EXTENSO[n] || String(n); }
 
-        // ===== Helpers de horários escalonados (link público) =====
+        // ===== Helpers de horários escalonados / contínuos (link público) =====
         const TIME_HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+        function isContinuousTimeSlotsRaw(value) {
+            let raw = value;
+            if (typeof raw === 'string') {
+                try { raw = JSON.parse(raw); } catch (_) { raw = null; }
+            }
+            return !!(raw && !Array.isArray(raw) && typeof raw === 'object' && raw.mode === 'continuous');
+        }
+
+        function isContinuousSchedule() {
+            return !!currentEndDate() && !!$('event-continuous-time')?.checked;
+        }
 
         function parseTimeSlotsRaw(value, fallbackStart, fallbackEnd) {
             let raw = value;
@@ -885,7 +905,7 @@
                 endTime: ($('event-end')?.value || '').trim()
             }];
             const extraWrap = $('event-extra-time-slots');
-            if (extraWrap) {
+            if (!isContinuousSchedule() && extraWrap) {
                 extraWrap.querySelectorAll('.client-extra-slot-row').forEach(row => {
                     raw.push({
                         startTime: (row.querySelector('.client-slot-start')?.value || '').trim(),
@@ -895,18 +915,38 @@
             }
             const filled = raw.filter(s => s.startTime || s.endTime);
             if (!filled.length) {
-                return { slots: [], startTime: null, endTime: null, timeSlots: null, isStaggered: false, error: null };
+                return { slots: [], startTime: null, endTime: null, timeSlots: null, isStaggered: false, isContinuous: false, error: null };
             }
+
+            if (isContinuousSchedule()) {
+                const { startTime, endTime } = filled[0];
+                if (!startTime || !endTime) {
+                    return { slots: filled, startTime: null, endTime: null, timeSlots: null, isStaggered: false, isContinuous: true, error: 'Preencha o horário de início (1º dia) e término (último dia).' };
+                }
+                if (!TIME_HHMM_RE.test(startTime) || !TIME_HHMM_RE.test(endTime)) {
+                    return { slots: filled, startTime: null, endTime: null, timeSlots: null, isStaggered: false, isContinuous: true, error: 'Horário inválido.' };
+                }
+                return {
+                    slots: [{ startTime, endTime }],
+                    startTime,
+                    endTime,
+                    timeSlots: JSON.stringify({ mode: 'continuous' }),
+                    isStaggered: false,
+                    isContinuous: true,
+                    error: null
+                };
+            }
+
             for (let i = 0; i < filled.length; i++) {
                 const { startTime, endTime } = filled[i];
                 if (!startTime || !endTime) {
-                    return { slots: filled, startTime: null, endTime: null, timeSlots: null, isStaggered: filled.length > 1, error: `Preencha o início e o término do ${i + 1}º horário.` };
+                    return { slots: filled, startTime: null, endTime: null, timeSlots: null, isStaggered: filled.length > 1, isContinuous: false, error: `Preencha o início e o término do ${i + 1}º horário.` };
                 }
                 if (!TIME_HHMM_RE.test(startTime) || !TIME_HHMM_RE.test(endTime)) {
-                    return { slots: filled, startTime: null, endTime: null, timeSlots: null, isStaggered: filled.length > 1, error: `Horário inválido no ${i + 1}º período.` };
+                    return { slots: filled, startTime: null, endTime: null, timeSlots: null, isStaggered: filled.length > 1, isContinuous: false, error: `Horário inválido no ${i + 1}º período.` };
                 }
                 if (endTime <= startTime) {
-                    return { slots: filled, startTime: null, endTime: null, timeSlots: null, isStaggered: filled.length > 1, error: `O término do ${i + 1}º horário deve ser depois do início.` };
+                    return { slots: filled, startTime: null, endTime: null, timeSlots: null, isStaggered: filled.length > 1, isContinuous: false, error: `O término do ${i + 1}º horário deve ser depois do início.` };
                 }
             }
             const sorted = filled.slice().sort((a, b) => a.startTime.localeCompare(b.startTime) || a.endTime.localeCompare(b.endTime));
@@ -918,6 +958,7 @@
                         endTime: sorted[sorted.length - 1].endTime,
                         timeSlots: null,
                         isStaggered: true,
+                        isContinuous: false,
                         error: `Os horários (${sorted[i - 1].startTime}–${sorted[i - 1].endTime} e ${sorted[i].startTime}–${sorted[i].endTime}) não podem se sobrepor.`
                     };
                 }
@@ -928,14 +969,38 @@
                 endTime: sorted[sorted.length - 1].endTime,
                 timeSlots: sorted.length > 1 ? JSON.stringify(sorted) : null,
                 isStaggered: sorted.length > 1,
+                isContinuous: false,
                 error: null
             };
         }
 
         function refreshClientStaggeredUI() {
             const extraWrap = $('event-extra-time-slots');
+            const isMulti = !!currentEndDate();
+            const contWrap = $('event-continuous-time-wrap');
+            const contCb = $('event-continuous-time');
+            const contNote = $('event-continuous-note');
+            const addBtn = $('add-time-slot-btn');
+
+            if (contWrap) contWrap.classList.toggle('hidden', !isMulti);
+            if (!isMulti && contCb) contCb.checked = false;
+
+            if (isMulti && contCb && !contCb.checked) {
+                const existingExtra = extraWrap ? extraWrap.querySelectorAll('.client-extra-slot-row').length : 0;
+                const st = ($('event-start')?.value || '').trim();
+                const et = ($('event-end')?.value || '').trim();
+                if (existingExtra === 0 && st && et && et <= st) {
+                    contCb.checked = true;
+                }
+            }
+
+            const isCont = isContinuousSchedule();
+            if (addBtn) addBtn.classList.toggle('hidden', isCont);
+            if (isCont && extraWrap) extraWrap.innerHTML = '';
+            if (contNote) contNote.classList.toggle('hidden', !isCont);
+
             const rows = extraWrap ? Array.from(extraWrap.querySelectorAll('.client-extra-slot-row')) : [];
-            $('event-staggered-note')?.classList.toggle('hidden', rows.length === 0);
+            $('event-staggered-note')?.classList.toggle('hidden', isCont || rows.length === 0);
             const parsed = readClientTimeSlots();
             const errEl = $('event-time-error');
             if (errEl) {
@@ -1066,6 +1131,15 @@
                     ressalvaValor,
                     objeto: `A ser realizado no período de ${periodo}, totalizando ${String(n).padStart(2, '0')} (${numeroPorExtenso(n)}) dias de evento, nos seguintes dias e horários: ${cronograma}, no local do evento.`,
                     prazo: `O presente contrato será por prazo determinado de ${String(n).padStart(2, '0')} (${numeroPorExtenso(n)}) dias, isto é, nos dias e horários ${cronograma}, ou seja, somente durante o período de realização do evento.`
+                };
+            }
+
+            if (parsedTimes.isContinuous) {
+                return {
+                    isMultiDay: true,
+                    ressalvaValor,
+                    objeto: `A ser realizado em período contínuo, com início em ${formatDateLong(start)} às ${startTime} e término em ${formatDateLong(end)} às ${endTime}, totalizando ${String(n).padStart(2, '0')} (${numeroPorExtenso(n)}) dias, no local do evento.`,
+                    prazo: `O presente contrato será por prazo determinado de ${String(n).padStart(2, '0')} (${numeroPorExtenso(n)}) dias, com início em ${formatDateLong(start)} às ${startTime} e término em ${formatDateLong(end)} às ${endTime}, ou seja, somente durante o período de realização do evento.`
                 };
             }
 
@@ -1990,7 +2064,8 @@
         }
         function timesChanged() {
             const parsed = readClientTimeSlots();
-            return slotsSignature(parsed.slots) !== slotsSignature(state.originalSlots);
+            return slotsSignature(parsed.slots) !== slotsSignature(state.originalSlots)
+                || !!parsed.isContinuous !== !!state.originalContinuous;
         }
         function dateTimeChanged() {
             return dateChanged() || timesChanged();
@@ -2121,8 +2196,8 @@
             clearTimeout(availabilityTimer);
             availabilityTimer = setTimeout(maybeCheckAvailability, 500);
         };
-        ['event-date', 'event-end-date', 'event-multiday', 'event-start', 'event-end'].forEach(id => {
-            $(id).addEventListener('change', onScheduleChanged);
+        ['event-date', 'event-end-date', 'event-multiday', 'event-start', 'event-end', 'event-continuous-time'].forEach(id => {
+            $(id)?.addEventListener('change', onScheduleChanged);
         });
 
         // ===== Carregar evento =====
@@ -2142,14 +2217,16 @@
                 }
                 $('greeting-card').classList.remove('hidden');
 
-                // Resumo: data e horário editáveis (suporta horários escalonados)
+                // Resumo: data e horário editáveis (suporta horários escalonados e contínuos)
                 const evEndDate = (ev.endDate && ev.date && ev.endDate > ev.date) ? ev.endDate : null;
                 const loadedSlots = parseTimeSlotsRaw(ev.timeSlots, ev.startTime, ev.endTime);
+                const isCont = isContinuousTimeSlotsRaw(ev.timeSlots) || (!!evEndDate && !!ev.startTime && !!ev.endTime && ev.endTime <= ev.startTime);
                 state.originalDate = ev.date || null;
                 state.originalEndDate = evEndDate;
                 state.originalStart = ev.startTime || null;
                 state.originalEnd = ev.endTime || null;
                 state.originalSlots = loadedSlots;
+                state.originalContinuous = isCont;
                 state.dayTimeOverrides = ev.dayTimeOverrides || null;
                 state.excludedDates = parseExcluded(ev.excludedDates);
                 // activeDates vem pronto do backend e é a mesma contagem que a equipe usou
@@ -2158,8 +2235,10 @@
                 $('event-date').value = ev.date || '';
                 $('event-end-date').value = evEndDate || '';
                 $('event-multiday').checked = !!evEndDate;
+                if ($('event-continuous-time')) $('event-continuous-time').checked = isCont;
                 setClientTimeSlots(loadedSlots);
                 refreshMultiDayUI();
+                refreshClientStaggeredUI();
 
                 // Itens
                 const items = ev.items || [];

@@ -8,6 +8,23 @@
     const active = e => !!e && e.eventType !== 'meeting' && e.status !== 'cancelado' && e.paymentStatus !== 'Cancelado';
     const overlap = (a, b) => a.start < b.end && b.start < a.end;
 
+    function fmtDM(iso) {
+        const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
+        return m ? `${m[3]}/${m[2]}` : (iso || '—');
+    }
+
+    function isContinuousTimeSlotsValue(value) {
+        if (!value) return false;
+        const parsed = typeof value === 'string' ? json(value, null) : value;
+        return !!(parsed && !Array.isArray(parsed) && typeof parsed === 'object' && parsed.mode === 'continuous');
+    }
+
+    function isContinuousMultiDay(e) {
+        if (!e || !e.date || !e.endDate || e.endDate <= e.date) return false;
+        if (isContinuousTimeSlotsValue(e.timeSlots)) return true;
+        return parseTimeSlots(e.timeSlots).length === 0 && !!(e.startTime && e.endTime && e.endTime <= e.startTime);
+    }
+
     function parseTimeSlots(value) {
         if (!value) return [];
         const raw = json(value, null);
@@ -20,18 +37,21 @@
             .filter(s => s.startTime || s.endTime);
     }
 
-    // Normaliza e valida uma lista de blocos de horário escalonado.
+    // Normaliza e valida uma lista de blocos de horário escalonado (ou período contínuo multi-dia).
     // Regra de envelope contínuo: startTime = 1º início, endTime = último término.
     // Quando há apenas 1 bloco (ou nenhum), timeSlots fica null para manter o banco limpo e retrocompatível.
-    function normalizeTimeSlots(rawSlots, fallbackStart, fallbackEnd) {
-        if (rawSlots === undefined) {
-            return { handled: false, startTime: fallbackStart, endTime: fallbackEnd, timeSlots: undefined, slots: [], error: null };
+    function normalizeTimeSlots(rawSlots, fallbackStart, fallbackEnd, options = {}) {
+        const allowContinuous = !!(options && options.allowContinuous);
+        const explicitContinuous = isContinuousTimeSlotsValue(rawSlots) || !!(options && options.continuous === true);
+
+        if (rawSlots === undefined && !explicitContinuous) {
+            return { handled: false, startTime: fallbackStart, endTime: fallbackEnd, timeSlots: undefined, slots: [], isContinuous: false, error: null };
         }
         let list;
-        if (rawSlots === null || rawSlots === '') {
-            list = (fallbackStart || fallbackEnd)
-                ? [{ startTime: String(fallbackStart || '').trim(), endTime: String(fallbackEnd || '').trim() }]
-                : [];
+        if (isContinuousTimeSlotsValue(rawSlots) || rawSlots === null || rawSlots === '' || rawSlots === undefined) {
+            const st = String(fallbackStart || '').trim();
+            const et = String(fallbackEnd || '').trim();
+            list = (st || et) ? [{ startTime: st, endTime: et }] : [];
         } else {
             const parsed = typeof rawSlots === 'string' ? json(rawSlots, '__INVALID__') : rawSlots;
             if (!Array.isArray(parsed)) {
@@ -46,7 +66,26 @@
         }
 
         if (list.length === 0) {
-            return { handled: true, startTime: null, endTime: null, timeSlots: null, slots: [], error: null };
+            return { handled: true, startTime: null, endTime: null, timeSlots: null, slots: [], isContinuous: false, error: null };
+        }
+
+        if (allowContinuous && list.length === 1 && (explicitContinuous || (list[0].startTime && list[0].endTime && list[0].endTime <= list[0].startTime))) {
+            const { startTime, endTime } = list[0];
+            if (!startTime || !endTime) {
+                return { handled: true, error: 'Preencha o horário de início (1º dia) e de término (último dia).' };
+            }
+            if (!TIME_HHMM_RE.test(startTime) || !TIME_HHMM_RE.test(endTime)) {
+                return { handled: true, error: 'Formato de horário inválido.' };
+            }
+            return {
+                handled: true,
+                startTime,
+                endTime,
+                timeSlots: JSON.stringify({ mode: 'continuous' }),
+                slots: [{ startTime, endTime }],
+                isContinuous: true,
+                error: null
+            };
         }
 
         for (let i = 0; i < list.length; i++) {
@@ -78,15 +117,29 @@
             endTime: sorted[sorted.length - 1].endTime,
             timeSlots: sorted.length > 1 ? JSON.stringify(sorted) : null,
             slots: sorted,
+            isContinuous: false,
             error: null
         };
     }
 
     function getEffectiveTimeSlots(e, dateStr) {
-        if (!e) return { slots: [], startTime: '', endTime: '', isOverridden: false, isStaggered: false };
+        if (!e) return { slots: [], startTime: '', endTime: '', isOverridden: false, isStaggered: false, isContinuous: false };
         const overrides = dateStr ? json(e.dateOverrides, {}) : null;
         const o = (overrides && dateStr) ? overrides[dateStr] : null;
         const hasOverrideTime = !!(o && ((Array.isArray(o.timeSlots) && o.timeSlots.length > 0) || o.startTime || o.endTime));
+
+        if (!hasOverrideTime && isContinuousMultiDay(e)) {
+            const st = e.startTime || '';
+            const et = e.endTime || '';
+            return {
+                slots: (st || et) ? [{ startTime: st, endTime: et }] : [],
+                startTime: st,
+                endTime: et,
+                isOverridden: false,
+                isStaggered: false,
+                isContinuous: true
+            };
+        }
 
         let slots;
         if (hasOverrideTime) {
@@ -117,11 +170,33 @@
             startTime: sorted[0]?.startTime || '',
             endTime: sorted[sorted.length - 1]?.endTime || '',
             isOverridden: hasOverrideTime,
-            isStaggered: sorted.length > 1
+            isStaggered: sorted.length > 1,
+            isContinuous: false
         };
     }
 
     function formatTimeSlots(slotsOrEvent, style = 'short', dateStr = null) {
+        if (slotsOrEvent && !Array.isArray(slotsOrEvent) && isContinuousMultiDay(slotsOrEvent)) {
+            const eff = getEffectiveTimeSlots(slotsOrEvent, dateStr);
+            if (!eff.isOverridden) {
+                const e = slotsOrEvent;
+                const st = e.startTime || '—';
+                const et = e.endTime || '—';
+                if (dateStr) {
+                    if (dateStr === e.date) return `Início às ${st} (até ${fmtDM(e.endDate)} às ${et})`;
+                    if (dateStr === e.endDate) return `Até às ${et} (desde ${fmtDM(e.date)} às ${st})`;
+                    return `Contínuo (${fmtDM(e.date)} ${st} → ${fmtDM(e.endDate)} ${et})`;
+                }
+                if (style === 'contract') {
+                    return `com início em ${fmtDM(e.date)} às ${st} e término em ${fmtDM(e.endDate)} às ${et}`;
+                }
+                if (style === 'compact') {
+                    return `${fmtDM(e.date)} ${st} → ${fmtDM(e.endDate)} ${et}`;
+                }
+                return `${fmtDM(e.date)} às ${st} até ${fmtDM(e.endDate)} às ${et}`;
+            }
+        }
+
         const slots = Array.isArray(slotsOrEvent)
             ? slotsOrEvent
             : getEffectiveTimeSlots(slotsOrEvent, dateStr).slots;
@@ -165,7 +240,28 @@
         const overrides = json(e.dateOverrides, {});
         const excluded = json(e.excludedDates, []);
         const base = e.items || e.toys || [];
-        return days(e.date, e.endDate || e.date).filter(d => !excluded.includes(d)).map(day => {
+        const activeDays = days(e.date, e.endDate || e.date).filter(d => !excluded.includes(d));
+        if (isContinuousMultiDay(e) && activeDays.length >= 2) {
+            return activeDays.map((day, idx) => {
+                const o = overrides[day];
+                const hasOvTime = !!(o && ((Array.isArray(o.timeSlots) && o.timeSlots.length > 0) || o.startTime || o.endTime));
+                let start, end;
+                if (hasOvTime) {
+                    const eff = getEffectiveTimeSlots(e, day);
+                    start = `${day}T${eff.startTime || '00:00'}`;
+                    end = `${day}T${eff.endTime || '24:00'}`;
+                } else {
+                    start = idx === 0 ? `${day}T${e.startTime || '00:00'}` : `${day}T00:00`;
+                    end = idx === activeDays.length - 1 ? `${day}T${e.endTime || '24:00'}` : `${day}T24:00`;
+                }
+                return {
+                    start,
+                    end,
+                    quantities: quantities(o?.items || base)
+                };
+            });
+        }
+        return activeDays.map(day => {
             const eff = getEffectiveTimeSlots(e, day);
             return {
                 start: `${day}T${eff.startTime || '00:00'}`,
@@ -344,6 +440,7 @@
     return {
         intervals, localIntervals, routeCargo, routeInterval, routeSpanOn,
         validate, travelOn, reserved, conflict, overlap, days,
-        parseTimeSlots, normalizeTimeSlots, getEffectiveTimeSlots, formatTimeSlots
+        parseTimeSlots, normalizeTimeSlots, getEffectiveTimeSlots, formatTimeSlots,
+        isContinuousTimeSlotsValue, isContinuousMultiDay
     };
 });
