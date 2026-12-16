@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('crypto');
 const multer = require('multer');
 const prisma = require('../prisma/client');
 const { authenticate } = require('../middleware/auth');
@@ -11,6 +12,108 @@ const receiptUpload = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: 15 * 1024 * 1024 }, // até 15 MB (fotos de celular e PDFs de banco)
 });
+
+// ============================================================================
+// ATALHO iOS (Shortcuts): token pessoal HMAC + fila temporária em memória (10 min)
+// ============================================================================
+const SHORTCUT_TOKEN_VERSION = 'sh1';
+const HANDOFF_TTL_MS = 10 * 60 * 1000;
+const HANDOFF_MAX_ITEMS = 30;
+const handoffStore = new Map();
+
+function buildShortcutToken(userId) {
+    const secret = process.env.JWT_SECRET;
+    const uidB64 = Buffer.from(String(userId), 'utf8').toString('base64url');
+    const sig = crypto
+        .createHmac('sha256', secret)
+        .update(`${SHORTCUT_TOKEN_VERSION}:${userId}`)
+        .digest('base64url');
+    return `${SHORTCUT_TOKEN_VERSION}.${uidB64}.${sig}`;
+}
+
+function verifyShortcutToken(token) {
+    if (!token || typeof token !== 'string') return null;
+    const parts = token.trim().split('.');
+    if (parts.length !== 3 || parts[0] !== SHORTCUT_TOKEN_VERSION) return null;
+    try {
+        const userId = Buffer.from(parts[1], 'base64url').toString('utf8');
+        if (!userId) return null;
+        const expected = buildShortcutToken(userId);
+        const a = Buffer.from(token.trim(), 'utf8');
+        const b = Buffer.from(expected, 'utf8');
+        if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+        return userId;
+    } catch (_) {
+        return null;
+    }
+}
+
+function purgeExpiredHandoffs() {
+    const now = Date.now();
+    for (const [id, entry] of handoffStore.entries()) {
+        if (now - entry.createdAt > HANDOFF_TTL_MS) {
+            handoffStore.delete(id);
+        }
+    }
+    while (handoffStore.size > HANDOFF_MAX_ITEMS) {
+        const oldestKey = handoffStore.keys().next().value;
+        if (!oldestKey) break;
+        handoffStore.delete(oldestKey);
+    }
+}
+
+function detectMimeFromMagicBytes(buf, fallbackMime = '') {
+    if (buf && buf.length >= 12) {
+        if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+        if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+        if (buf.slice(0, 4).toString('ascii') === '%PDF') return 'application/pdf';
+        if (buf.slice(0, 4).toString('ascii') === 'RIFF' && buf.slice(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+        const ftyp = buf.slice(4, 12).toString('ascii');
+        if (ftyp.startsWith('ftyp')) {
+            const brand = buf.slice(8, 12).toString('ascii').toLowerCase();
+            if (brand === 'heic' || brand === 'heix' || brand === 'mif1' || brand === 'msf1') return 'image/heic';
+            if (brand === 'avif' || brand === 'avis') return 'image/avif';
+        }
+    }
+    return normalizeReceiptMime(fallbackMime);
+}
+
+function inferDefaultFilename(mime) {
+    const extMap = {
+        'image/jpeg': 'foto-comprovante.jpg',
+        'image/png': 'comprovante.png',
+        'image/webp': 'comprovante.webp',
+        'image/heic': 'foto-comprovante.heic',
+        'image/heif': 'foto-comprovante.heif',
+        'image/avif': 'comprovante.avif',
+        'application/pdf': 'comprovante.pdf',
+    };
+    return extMap[mime] || 'comprovante.jpg';
+}
+
+const rawBinaryBody = express.raw({ type: '*/*', limit: '15mb' });
+
+function parseShortcutFileMiddleware(req, res, next) {
+    const ct = String(req.headers['content-type'] || '').toLowerCase();
+    if (ct.startsWith('multipart/form-data')) {
+        return receiptUpload.any()(req, res, (err) => {
+            if (err) {
+                if (err.code === 'LIMIT_FILE_SIZE') {
+                    return res.status(400).json({ error: 'Arquivo muito grande (máximo 15 MB).' });
+                }
+                return res.status(400).json({ error: err.message || 'Erro ao receber arquivo.' });
+            }
+            next();
+        });
+    }
+    if (Buffer.isBuffer(req.body)) return next();
+    return rawBinaryBody(req, res, (err) => {
+        if (err) {
+            return res.status(400).json({ error: 'Arquivo muito grande ou inválido (máximo 15 MB).' });
+        }
+        next();
+    });
+}
 
 function handleAIError(err, res, next, contextLabel) {
     if (err.status === 400) {
@@ -68,6 +171,126 @@ router.get('/status', authenticate, (req, res) => {
         model: AIService.DEFAULT_MODEL,
         receiptModel: AIService.RECEIPT_MODEL,
     });
+});
+
+// GET /api/admin/ai/shortcut-config — gera token pessoal HMAC para o Atalho do iPhone (iOS Shortcuts)
+router.get('/shortcut-config', authenticate, (req, res) => {
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ error: 'Usuário não autenticado.' });
+    const token = buildShortcutToken(userId);
+    const backendOrigin = `${req.protocol}://${req.get('host')}`;
+    const appOrigin = String(req.headers.origin || 'https://aerofestaseeventos.com.br').replace(/\/$/, '');
+    res.json({
+        token,
+        endpoint: `${backendOrigin}/api/admin/ai/share-handoff`,
+        appOrigin,
+    });
+});
+
+// POST /api/admin/ai/share-handoff — recebe foto/PDF do Atalho do iPhone e devolve URL pronta para abrir no modal
+router.post('/share-handoff', parseShortcutFileMiddleware, async (req, res) => {
+    try {
+        const token = String(req.headers['x-share-token'] || req.query.token || '').trim();
+        const userId = verifyShortcutToken(token);
+        if (!userId) {
+            return res.status(401).json({ error: 'Token do Atalho inválido. Gere novamente no Financeiro → Atalho iPhone.' });
+        }
+
+        const user = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, name: true } });
+        if (!user) {
+            return res.status(401).json({ error: 'Usuário do Atalho não encontrado.' });
+        }
+
+        let buffer = null;
+        let originalname = '';
+        let rawMime = '';
+
+        if (Array.isArray(req.files) && req.files.length > 0) {
+            const f = req.files[0];
+            buffer = f.buffer;
+            originalname = f.originalname || '';
+            rawMime = f.mimetype || '';
+        } else if (Buffer.isBuffer(req.body) && req.body.length > 0) {
+            buffer = req.body;
+            rawMime = String(req.headers['content-type'] || '').split(';')[0].trim();
+            originalname = String(req.headers['x-file-name'] || '').trim();
+        }
+
+        if (!buffer || buffer.length === 0) {
+            return res.status(400).json({ error: 'Nenhuma foto ou arquivo recebido pelo Atalho.' });
+        }
+
+        const mime = detectMimeFromMagicBytes(buffer, rawMime);
+        if (!ALLOWED_RECEIPT_MIME.includes(mime)) {
+            return res.status(400).json({
+                error: `Formato não suportado (${mime || 'desconhecido'}). Envie foto (JPG, PNG, HEIC, WebP) ou PDF.`,
+            });
+        }
+
+        const rawTarget = String(req.query.target || req.body?.target || '').trim().toLowerCase();
+        const target = rawTarget === 'gasto' || rawTarget === 'monitor' ? rawTarget : '';
+        const hint = String(req.query.hint || req.body?.hint || '').trim().slice(0, 500);
+
+        // Permite definir a origem do app via query (?app=https://agenda-aero-festas.web.app), validada por whitelist
+        const ALLOWED_APP_ORIGINS = [
+            'https://aerofestaseeventos.com.br',
+            'https://www.aerofestaseeventos.com.br',
+            'https://aerofestas.web.app',
+            'https://agenda-aero-festas.web.app',
+        ];
+        const requestedApp = String(req.query.app || '').trim().replace(/\/$/, '');
+        const appOrigin = ALLOWED_APP_ORIGINS.includes(requestedApp)
+            ? requestedApp
+            : 'https://aerofestaseeventos.com.br';
+
+        purgeExpiredHandoffs();
+        const handoffId = crypto.randomBytes(12).toString('hex');
+        handoffStore.set(handoffId, {
+            buffer,
+            mimetype: mime,
+            originalname: originalname || inferDefaultFilename(mime),
+            hint,
+            target,
+            userId: user.id,
+            createdAt: Date.now(),
+        });
+
+        const qs = new URLSearchParams({ handoff: handoffId });
+        if (target) qs.set('target', target);
+        const openUrl = `${appOrigin}/Sistema%20Gest%C3%A3o%20Financeira.html?${qs.toString()}`;
+
+        // plain=1 facilita no app Atalhos do iPhone: "Abrir URLs" abre o texto direto sem precisar ler JSON!
+        const wantsPlain = req.query.plain === '1' || req.query.plain === 'true' || String(req.headers.accept || '').includes('text/plain');
+        if (wantsPlain) {
+            res.set('Content-Type', 'text/plain; charset=utf-8');
+            return res.status(200).send(openUrl);
+        }
+        return res.json({ success: true, handoffId, url: openUrl });
+    } catch (err) {
+        console.error('[AI] Erro share-handoff:', err);
+        return res.status(500).json({ error: 'Erro ao preparar comprovante do Atalho.' });
+    }
+});
+
+// GET /api/admin/ai/share-handoff/:id — frontend autenticado resgata a foto do Atalho (uso único)
+router.get('/share-handoff/:id', authenticate, (req, res) => {
+    purgeExpiredHandoffs();
+    const id = String(req.params.id || '').trim();
+    const entry = handoffStore.get(id);
+    if (!entry) {
+        return res.status(404).json({ error: 'Comprovante temporário expirado ou já utilizado. Tire a foto novamente.' });
+    }
+    if (String(entry.userId) !== String(req.user?.id)) {
+        return res.status(403).json({ error: 'Este comprovante pertence a outro usuário.' });
+    }
+    handoffStore.delete(id);
+    res.set('Access-Control-Expose-Headers', 'X-File-Name, X-Shared-Hint, X-Shared-Target');
+    res.set('Content-Type', entry.mimetype);
+    res.set('X-File-Name', encodeURIComponent(entry.originalname || 'foto-comprovante.jpg'));
+    if (entry.hint) res.set('X-Shared-Hint', encodeURIComponent(entry.hint));
+    if (entry.target) res.set('X-Shared-Target', entry.target);
+    res.set('Cache-Control', 'no-store');
+    return res.send(entry.buffer);
 });
 
 // POST /api/admin/ai/instagram-posts — Equipamentos.html

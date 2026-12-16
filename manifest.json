@@ -98,6 +98,10 @@
                 {
                     "name": "comprovante",
                     "accept": [
+                        "image/jpeg",
+                        "image/png",
+                        "image/webp",
+                        "image/heic",
                         "image/*",
                         "application/pdf",
                         ".jpg",

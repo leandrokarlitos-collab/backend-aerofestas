@@ -5665,8 +5665,9 @@
                 }
             });
 
-            // Botões de atalho "Ler Comprovante (IA)" no header e na aba Gastos
+            // Botões de atalho "Ler Comprovante (IA)" e "Câmera direta" no header e na aba Gastos
             const quickReceiptInput = getById('receipt-quick-file-input');
+            const cameraReceiptInput = getById('receipt-camera-file-input');
             const abrirFluxoComprovante = () => {
                 prepararNovoGastoModal();
                 showModal('add-gasto-modal');
@@ -5675,22 +5676,98 @@
                     quickReceiptInput.click();
                 }
             };
+            const abrirCameraDiretaComprovante = () => {
+                prepararNovoGastoModal();
+                showModal('add-gasto-modal');
+                if (cameraReceiptInput) {
+                    cameraReceiptInput.value = '';
+                    cameraReceiptInput.click();
+                }
+            };
             getById('header-ler-comprovante-btn')?.addEventListener('click', abrirFluxoComprovante);
             getById('open-comprovante-ia-btn')?.addEventListener('click', abrirFluxoComprovante);
+            getById('header-camera-comprovante-btn')?.addEventListener('click', abrirCameraDiretaComprovante);
             quickReceiptInput?.addEventListener('change', (e) => {
                 const file = e.target.files?.[0];
                 if (file) {
                     abrirEscolhaDestinoComprovante(file);
                 }
             });
+            cameraReceiptInput?.addEventListener('change', (e) => {
+                const file = e.target.files?.[0];
+                if (file) {
+                    // Foto tirada direto pela câmera vai para o modal descritivo de Gastos e Compras (pode alternar p/ Monitores no topo)
+                    analisarArquivoComprovante(file, '', 'gasto');
+                }
+            });
 
-            // Consome comprovante compartilhado via PWA Share Target ("Compartilhar → Aero Festas")
+            // ========== MODAL DE CONFIGURAÇÃO DO ATALHO DO IPHONE (iOS SHORTCUTS) ==========
+            let iosShortcutCache = null;
+            function atualizarUrlAtalhoIos() {
+                const urlInput = getById('ios-shortcut-url-output');
+                if (!urlInput || !iosShortcutCache) return;
+                const mode = getById('ios-shortcut-mode-select')?.value || 'gasto';
+                const qs = new URLSearchParams({
+                    token: iosShortcutCache.token,
+                    plain: '1',
+                    app: window.location.origin,
+                });
+                if (mode === 'gasto' || mode === 'monitor') {
+                    qs.set('target', mode);
+                }
+                urlInput.value = `${iosShortcutCache.endpoint}?${qs.toString()}`;
+            }
+
+            async function abrirModalAtalhoIos() {
+                const modal = getById('ios-shortcut-modal');
+                const urlInput = getById('ios-shortcut-url-output');
+                if (!modal) return;
+                modal.classList.remove('hidden');
+                if (urlInput) urlInput.value = 'Gerando sua URL pessoal...';
+
+                if (!iosShortcutCache) {
+                    const res = await window.api.getShortcutConfig();
+                    if (!res.ok || !res.token || !res.endpoint) {
+                        if (urlInput) urlInput.value = '';
+                        showToastModal(res.error || 'Não foi possível gerar a URL do Atalho.', true);
+                        return;
+                    }
+                    iosShortcutCache = res;
+                }
+                atualizarUrlAtalhoIos();
+            }
+
+            getById('open-ios-shortcut-btn')?.addEventListener('click', abrirModalAtalhoIos);
+            getById('menu-ios-shortcut-btn')?.addEventListener('click', abrirModalAtalhoIos);
+            getById('ios-shortcut-mode-select')?.addEventListener('change', atualizarUrlAtalhoIos);
+            getById('ios-shortcut-copy-btn')?.addEventListener('click', async () => {
+                const val = getById('ios-shortcut-url-output')?.value || '';
+                if (!val || val.startsWith('Gerando')) return;
+                try {
+                    await navigator.clipboard.writeText(val);
+                    showToastModal('✅ URL do Atalho copiada! Cole no bloco "Obter Conteúdo do URL" do iPhone.');
+                } catch (_) {
+                    const inp = getById('ios-shortcut-url-output');
+                    inp?.select();
+                    document.execCommand('copy');
+                    showToastModal('✅ URL do Atalho copiada!');
+                }
+            });
+            getById('ios-shortcut-modal')?.addEventListener('click', (e) => {
+                if (e.target === getById('ios-shortcut-modal')) {
+                    getById('ios-shortcut-modal').classList.add('hidden');
+                }
+            });
+
+            // Consome comprovante compartilhado via PWA Share Target (Android) ou Atalho iOS (?handoff=...)
             let sharedReceiptChecked = false;
             async function consumirComprovanteCompartilhado() {
                 if (sharedReceiptChecked) return;
                 sharedReceiptChecked = true;
 
                 const params = new URLSearchParams(window.location.search);
+                const handoffId = (params.get('handoff') || '').trim();
+                const queryTarget = (params.get('target') || '').trim().toLowerCase();
                 const hasSharedParam = params.get('sharedReceipt') === '1';
                 const hasOpenParam = params.get('openReceipt') === '1';
                 const queryHint = params.get('hint') || '';
@@ -5698,7 +5775,34 @@
 
                 let cachedFile = null;
                 let cachedHint = queryHint;
+                let cachedTarget = queryTarget === 'gasto' || queryTarget === 'monitor' ? queryTarget : '';
 
+                // 1. Fluxo Atalho do iPhone (?handoff=<id>)
+                if (handoffId && window.api?.buscarHandoffComprovante) {
+                    try {
+                        const cleanUrl = window.location.pathname + window.location.hash;
+                        window.history.replaceState({}, document.title, cleanUrl);
+                    } catch (_) { /* */ }
+
+                    document.querySelector('.nav-link[data-target="gastos"]')?.click();
+                    prepararNovoGastoModal();
+                    showModal('add-gasto-modal');
+
+                    const hRes = await window.api.buscarHandoffComprovante(handoffId);
+                    if (!hRes.ok || !hRes.file) {
+                        showToastModal(hRes.error || 'Não foi possível carregar a foto do Atalho.', true);
+                        return;
+                    }
+                    const finalTarget = hRes.target || cachedTarget;
+                    if (finalTarget === 'gasto' || finalTarget === 'monitor') {
+                        await analisarArquivoComprovante(hRes.file, hRes.hint || cachedHint, finalTarget);
+                    } else {
+                        abrirEscolhaDestinoComprovante(hRes.file, hRes.hint || cachedHint);
+                    }
+                    return;
+                }
+
+                // 2. Fluxo PWA Share Target (Android)
                 if ('caches' in window) {
                     try {
                         const cache = await caches.open(SHARED_RECEIPT_CACHE_NAME);
@@ -5738,7 +5842,11 @@
                     prepararNovoGastoModal();
                     showModal('add-gasto-modal');
                     if (cachedFile) {
-                        abrirEscolhaDestinoComprovante(cachedFile, cachedHint);
+                        if (cachedTarget === 'gasto' || cachedTarget === 'monitor') {
+                            await analisarArquivoComprovante(cachedFile, cachedHint, cachedTarget);
+                        } else {
+                            abrirEscolhaDestinoComprovante(cachedFile, cachedHint);
+                        }
                     } else if (cachedHint) {
                         const hintEl = getById('gasto-receipt-hint');
                         if (hintEl) hintEl.value = cachedHint;
@@ -6660,10 +6768,19 @@
                     <p class="page-subtitle">Gestão financeira · Aero &amp; ABC Festas</p>
                 </div>
                 <div class="flex items-center gap-2">
+                    <button id="header-camera-comprovante-btn" class="shiny-btn py-2 px-3 text-sm rounded-md inline-flex items-center gap-1.5"
+                        title="Abrir câmera direto para fotografar cupom ou comprovante">
+                        <i class="fa-solid fa-camera"></i>
+                        <span class="hidden sm:inline">Foto</span>
+                    </button>
                     <button id="header-ler-comprovante-btn" class="gemini-btn py-2 px-3 text-sm"
-                        title="Enviar ou fotografar comprovante para leitura automática com Gemini 4">
+                        title="Enviar foto, print ou PDF do comprovante para leitura automática com Gemini 4">
                         <i class="fa-solid fa-receipt"></i>
                         <span class="hidden sm:inline">Ler Comprovante</span>
+                    </button>
+                    <button id="open-ios-shortcut-btn" class="btn btn-ghost btn-icon"
+                        title="Configurar Atalho de Câmera no iPhone">
+                        <i class="fa-brands fa-apple"></i>
                     </button>
                     <!-- Botão de Configurações (chave da API Gemini) -->
                     <button id="settings-btn" class="btn btn-ghost btn-icon" title="Configurações">
@@ -6671,6 +6788,7 @@
                     </button>
                 </div>
                 <input type="file" id="receipt-quick-file-input" accept="image/*,application/pdf" class="hidden">
+                <input type="file" id="receipt-camera-file-input" accept="image/*" capture="environment" class="hidden">
             </header>
 
             <nav class="segmented finance-tabs" role="tablist" aria-label="Seções do financeiro">
@@ -6915,6 +7033,11 @@
                                                 class="flex items-center w-full text-left px-4 py-3 text-sm text-gray-700 hover:bg-indigo-50 hover:text-indigo-700 transition-colors"
                                                 role="menuitem">
                                                 <i class="fa-solid fa-building-columns w-5 mr-2"></i> Contas Bancárias
+                                            </button>
+                                            <button id="menu-ios-shortcut-btn"
+                                                class="flex items-center w-full text-left px-4 py-3 text-sm text-gray-700 hover:bg-indigo-50 hover:text-indigo-700 transition-colors border-t border-gray-100"
+                                                role="menuitem">
+                                                <i class="fa-brands fa-apple w-5 mr-2"></i> Atalho Câmera iPhone
                                             </button>
                                         </div>
                                     </div>
@@ -7543,6 +7666,70 @@
                     </div>
                 </details>
             </form>
+        </div>
+    </div>
+
+    <!-- Modal: Configurar Atalho de Câmera Direta no iPhone (iOS Shortcuts) -->
+    <div id="ios-shortcut-modal" class="fixed inset-0 bg-black/50 flex items-center justify-center hidden z-50 p-4">
+        <div class="modal-box glassmorphism p-6 sm:p-8 rounded-xl shadow-xl w-full max-w-xl m-4 max-h-[90vh] overflow-y-auto space-y-5">
+            <div class="flex justify-between items-center">
+                <h2 class="text-xl font-bold text-gray-900 flex items-center gap-2">
+                    <i class="fa-brands fa-apple text-2xl"></i>
+                    <span>Atalho Câmera Direta no iPhone</span>
+                </h2>
+                <button type="button" onclick="document.getElementById('ios-shortcut-modal').classList.add('hidden')"
+                    class="text-gray-500 hover:text-gray-800 text-2xl font-bold">&times;</button>
+            </div>
+
+            <p class="text-sm text-gray-600">
+                Crie um ícone na Tela de Início do iPhone que <strong>abre a câmera direto</strong>, envia a foto do cupom/comprovante e já abre o <strong>modal descritivo preenchido pelo Gemini 4</strong>.
+            </p>
+
+            <div class="space-y-2.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 p-3.5">
+                <div>
+                    <label for="ios-shortcut-mode-select" class="block text-xs font-bold uppercase text-indigo-900 dark:text-indigo-200">
+                        Depois de tirar a foto, abrir em:
+                    </label>
+                    <select id="ios-shortcut-mode-select" class="form-input w-full mt-1 text-sm">
+                        <option value="gasto">Direto no modal descritivo (Gastos e Compras)</option>
+                        <option value="">Perguntar: Gastos e Compras ou Monitores</option>
+                        <option value="monitor">Direto na confirmação de Monitores (Nome + Valor)</option>
+                    </select>
+                </div>
+                <div>
+                    <label for="ios-shortcut-url-output" class="block text-xs font-bold uppercase text-indigo-900 dark:text-indigo-200">
+                        Sua URL pessoal (não compartilhe com terceiros)
+                    </label>
+                    <div class="flex gap-2 mt-1">
+                        <input type="text" id="ios-shortcut-url-output" readonly
+                            class="form-input w-full text-xs font-mono">
+                        <button type="button" id="ios-shortcut-copy-btn"
+                            class="shiny-btn px-3.5 py-2 rounded-md text-xs shrink-0">
+                            <i class="fa-solid fa-copy mr-1"></i> Copiar
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="space-y-2.5 text-sm text-gray-700">
+                <div class="font-bold text-gray-900">Como montar em 1 minuto (app Atalhos do iPhone):</div>
+                <ol class="list-decimal pl-5 space-y-2">
+                    <li>Abra o app <strong>Atalhos</strong> no iPhone e toque em <strong>+</strong> (novo atalho).</li>
+                    <li>Adicione a ação <strong>Tirar Foto</strong> <em>(1 foto, Câmera Traseira, Mostrar Pré-visualização ativado)</em>.</li>
+                    <li>Adicione a ação <strong>Obter Conteúdo do URL</strong>:
+                        <ul class="list-disc pl-5 mt-1 text-xs text-gray-600 space-y-0.5">
+                            <li>Cole a <strong>URL pessoal</strong> copiada acima.</li>
+                            <li>Toque na setinha para expandir → Método: <strong>POST</strong>.</li>
+                            <li>Corpo da Requisição: <strong>Arquivo</strong> → selecione a variável <strong>Foto</strong>.</li>
+                        </ul>
+                    </li>
+                    <li>Adicione a ação <strong>Abrir URLs</strong> → selecione <strong>Conteúdo do URL</strong>.</li>
+                    <li>Nomeie como <strong>Foto Gasto Aero</strong> e toque em <strong>Compartilhar → Adicionar à Tela de Início</strong> (ou associe ao Botão de Ação).</li>
+                </ol>
+                <div class="rounded-lg bg-emerald-50 border border-emerald-200 p-3 text-xs text-emerald-900">
+                    <strong>Dica p/ PIX/PDF do banco no iPhone:</strong> duplique esse atalho, troque o passo 2 ativando <em>"Mostrar na Folha de Compartilhamento"</em> (recebendo Imagens e Arquivos) e use <strong>Entrada do Atalho</strong> no lugar de <em>Foto</em> (no modo <em>"Perguntar: Gastos ou Monitores"</em>). Aí o Aero Festas também aparece no menu <strong>Compartilhar</strong> do banco!
+                </div>
+            </div>
         </div>
     </div>
 

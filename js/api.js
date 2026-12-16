@@ -197,6 +197,42 @@ export const api = {
         } catch (e) { return { configured: false }; }
     },
 
+    // Token pessoal e endpoint para configurar o Atalho de câmera / compartilhamento no iPhone
+    getShortcutConfig: async () => {
+        try {
+            const token = getToken();
+            const res = await fetch(`${BASE_URL}/admin/ai/shortcut-config`, {
+                headers: { 'Authorization': `Bearer ${token}` }
+            });
+            const json = await res.json().catch(() => ({}));
+            return { ok: res.ok, status: res.status, ...json };
+        } catch (e) {
+            return { ok: false, status: 0, error: 'Erro de rede' };
+        }
+    },
+
+    // Resgata foto/PDF enviado pelo Atalho do iPhone (uso único)
+    buscarHandoffComprovante: async (handoffId) => {
+        try {
+            const token = getToken();
+            const res = await fetch(`${BASE_URL}/admin/ai/share-handoff/${encodeURIComponent(handoffId)}`, {
+                headers: { 'Authorization': `Bearer ${token}` }
+            });
+            if (!res.ok) {
+                const json = await res.json().catch(() => ({}));
+                return { ok: false, status: res.status, error: json.error || 'Comprovante expirado.' };
+            }
+            const blob = await res.blob();
+            const fileName = decodeURIComponent(res.headers.get('X-File-Name') || 'foto-comprovante.jpg');
+            const hint = decodeURIComponent(res.headers.get('X-Shared-Hint') || '');
+            const target = res.headers.get('X-Shared-Target') || '';
+            const file = new File([blob], fileName, { type: res.headers.get('Content-Type') || blob.type || 'image/jpeg' });
+            return { ok: true, file, hint, target };
+        } catch (e) {
+            return { ok: false, status: 0, error: 'Erro de rede ao carregar foto do Atalho.' };
+        }
+    },
+
     // Criação (POST / existente): grava os campos básicos { name, phone, address, cpf }
     criarCliente: async (dados) => {
         try {
