@@ -308,6 +308,7 @@ router.post('/transactions', async (req, res) => {
     try {
         const t = req.body;
         const id = t.id || Date.now().toString(); // Garante um ID
+        const actor = req.user?.name || req.user?.email || null;
         const data = {
             description: t.description,
             amount: parseFloat(t.amount),
@@ -318,7 +319,13 @@ router.post('/transactions', async (req, res) => {
             accountId: t.accountId,
             declaredBy: t.declaredBy || null,
             expenseDetail: t.expenseDetail || null,
-            eventId: (t.eventId !== undefined && t.eventId !== null && t.eventId !== '') ? parseFloat(t.eventId) : null
+            eventId: (t.eventId !== undefined && t.eventId !== null && t.eventId !== '') ? parseFloat(t.eventId) : null,
+            ...(Object.prototype.hasOwnProperty.call(t, 'receiptUrl')
+                ? { receiptUrl: t.receiptUrl ? String(t.receiptUrl).trim() : null }
+                : {}),
+            ...(Object.prototype.hasOwnProperty.call(t, 'receiptAuthCode')
+                ? { receiptAuthCode: t.receiptAuthCode ? String(t.receiptAuthCode).trim().slice(0, 120) : null }
+                : {})
         };
         // Upsert (não create) para tornar o POST idempotente: quando um lançamento é
         // reenviado com o mesmo id (UUID gerado no cliente, ex.: fechamento do evento),
@@ -327,8 +334,8 @@ router.post('/transactions', async (req, res) => {
         // por timestamp e caem no create.
         const newTransaction = await prisma.transaction.upsert({
             where: { id },
-            create: { id, ...data },
-            update: data
+            create: { id, ...data, ...(actor ? { createdBy: actor } : {}) },
+            update: { ...data, ...(actor ? { updatedBy: actor } : {}) }
         });
         res.json(newTransaction);
     } catch (error) {
@@ -342,6 +349,7 @@ router.put('/transactions/:id', async (req, res) => {
     try {
         const { id } = req.params;
         const t = req.body;
+        const actor = req.user?.name || req.user?.email || null;
         const updated = await prisma.transaction.update({
             where: { id },
             data: {
@@ -354,10 +362,17 @@ router.put('/transactions/:id', async (req, res) => {
                 accountId: t.accountId,
                 declaredBy: t.declaredBy || null,
                 expenseDetail: t.expenseDetail || null,
-                // Só mexe no vínculo com evento se a chave vier no corpo — um frontend
-                // antigo (em cache, sem o campo) que edita um gasto não pode apagar o vínculo.
+                ...(actor ? { updatedBy: actor } : {}),
+                // Só mexe no vínculo com evento/comprovante se a chave vier no corpo — um frontend
+                // antigo (em cache, sem o campo) que edita um gasto não pode apagar dados novos.
                 ...(Object.prototype.hasOwnProperty.call(t, 'eventId')
                     ? { eventId: (t.eventId === null || t.eventId === '') ? null : parseFloat(t.eventId) }
+                    : {}),
+                ...(Object.prototype.hasOwnProperty.call(t, 'receiptUrl')
+                    ? { receiptUrl: t.receiptUrl ? String(t.receiptUrl).trim() : null }
+                    : {}),
+                ...(Object.prototype.hasOwnProperty.call(t, 'receiptAuthCode')
+                    ? { receiptAuthCode: t.receiptAuthCode ? String(t.receiptAuthCode).trim().slice(0, 120) : null }
                     : {})
             }
         });
@@ -1142,7 +1157,13 @@ router.post('/pagamentos-monitores', async (req, res) => {
             observacoes: p.observacoes || null,
             tipo: p.tipo === 'diverso' ? 'diverso' : 'diaria',
             descricao: p.descricao || null,
-            indicacoes: Math.max(0, parseInt(p.indicacoes) || 0)
+            indicacoes: Math.max(0, parseInt(p.indicacoes) || 0),
+            ...(Object.prototype.hasOwnProperty.call(p, 'receiptUrl')
+                ? { receiptUrl: p.receiptUrl ? String(p.receiptUrl).trim() : null }
+                : {}),
+            ...(Object.prototype.hasOwnProperty.call(p, 'receiptAuthCode')
+                ? { receiptAuthCode: p.receiptAuthCode ? String(p.receiptAuthCode).trim().slice(0, 120) : null }
+                : {})
         };
         // Upsert (não create) para tornar o POST idempotente: se a resposta HTTP de
         // um lançamento se perder depois do commit, o retry com o mesmo id (UUID gerado
@@ -1214,7 +1235,13 @@ router.put('/pagamentos-monitores/:id', async (req, res) => {
                 observacoes: p.observacoes || null,
                 tipo: p.tipo === 'diverso' ? 'diverso' : 'diaria',
                 descricao: p.descricao || null,
-                indicacoes: Math.max(0, parseInt(p.indicacoes) || 0)
+                indicacoes: Math.max(0, parseInt(p.indicacoes) || 0),
+                ...(Object.prototype.hasOwnProperty.call(p, 'receiptUrl')
+                    ? { receiptUrl: p.receiptUrl ? String(p.receiptUrl).trim() : null }
+                    : {}),
+                ...(Object.prototype.hasOwnProperty.call(p, 'receiptAuthCode')
+                    ? { receiptAuthCode: p.receiptAuthCode ? String(p.receiptAuthCode).trim().slice(0, 120) : null }
+                    : {})
             }
         });
 

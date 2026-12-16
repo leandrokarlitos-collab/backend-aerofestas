@@ -2072,92 +2072,23 @@
             document.getElementById('gemini-chat-close-btn').addEventListener('click', () => hideModal(geminiChatModal)); // [NOVO]
 
             // --- Função Principal da API Gemini ---
-            // [MODIFICADO] para aceitar 'contents' (histórico) OU 'prompt' (string)
+            // [MODIFICADO] Centralizado no backend (Gemini 4) via /api/admin/ai/generate
             async function callGeminiAPI(input, generationConfig = null) {
-                const apiKey = getApiKey();
-                if (!apiKey) {
-                    showToast("Por favor, configure sua chave de API do Gemini nas configurações.");
-                    showModal(apiKeyModal);
-                    return null;
-                }
-
-                const API_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-exp:generateContent?key=${apiKey}`;
-
-                let payload;
-                if (typeof input === 'string') {
-                    // Se for string (prompt único)
-                    payload = {
-                        contents: [{ parts: [{ text: input }] }],
-                    };
-                } else {
-                    // Se for array (histórico de chat)
-                    payload = {
-                        contents: input,
-                    };
-                }
-
+                const payload = typeof input === 'string'
+                    ? { prompt: input }
+                    : { contents: input };
                 if (generationConfig) {
                     payload.generationConfig = generationConfig;
                 }
 
                 try {
-                    // Implementando retry com backoff exponencial simples
-                    let response;
-                    let retries = 0;
-                    const maxRetries = 3;
-                    let delay = 1000; // 1 segundo
-
-                    while (retries < maxRetries) {
-                        response = await fetch(API_URL, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify(payload)
-                        });
-
-                        if (response.ok) {
-                            break; // Sucesso, sair do loop
-                        }
-
-                        // Tratar erros 429 (Too Many Requests) ou 5xx (Server Errors)
-                        if (response.status === 429 || response.status >= 500) {
-                            retries++;
-                            console.log(`API call failed with status ${response.status}. Retrying in ${delay / 1000}s... (${retries}/${maxRetries})`);
-                            if (retries >= maxRetries) {
-                                throw new Error(`Muitas tentativas (${maxRetries}). A API pode estar sobrecarregada ou indisponível. (Erro: ${response.status})`);
-                            }
-                            await new Promise(resolve => setTimeout(resolve, delay));
-                            delay *= 2; // Backoff exponencial
-                        } else {
-                            // Outros erros (ex: 400, 401) não devem ser retentados
-                            const errorResult = await response.json();
-                            console.error("Erro da API Gemini:", errorResult);
-                            const errorMessage = errorResult.error?.message.includes("API key not valid")
-                                ? "Sua chave da API é inválida. Verifique nas configurações."
-                                : `Erro da API: ${errorResult.error?.message || response.statusText} (Status: ${response.status})`;
-                            throw new Error(errorMessage);
-                        }
+                    const res = await api.gerarIA(payload);
+                    if (!res.ok || !res.text) {
+                        throw new Error(res.error || 'Erro ao contactar a IA.');
                     }
-
-                    const result = await response.json();
-                    // Verifica se há candidatos e conteúdo válido
-                    const candidate = result.candidates?.[0];
-                    const textResponse = candidate?.content?.parts?.[0]?.text;
-
-                    // Verifica safetyRatings e finishReason
-                    if (candidate?.finishReason && candidate.finishReason !== "STOP") {
-                        console.warn(`Gemini Finish Reason: ${candidate.finishReason}`, candidate.safetyRatings);
-                        throw new Error(`Geração interrompida: ${candidate.finishReason}. Verifique o console para detalhes.`);
-                    }
-
-                    if (!textResponse) {
-                        console.error("Resposta da API Gemini inválida ou vazia:", result);
-                        throw new Error('Resposta da API vazia ou em formato inesperado.');
-                    }
-
-                    return textResponse;
-
+                    return res.text;
                 } catch (error) {
-                    console.error("Erro ao chamar Gemini API:", error);
+                    console.error("Erro ao chamar Gemini API (backend):", error);
                     showToast(`Erro ao contactar a IA: ${error.message}`);
                     return null;
                 }

@@ -49,6 +49,10 @@
         ],
         "rewrites": [
             {
+                "source": "/share-receipt",
+                "destination": "/Sistema Gestão Financeira.html"
+            },
+            {
                 "source": "/e/**",
                 "destination": "/cadastro-evento.html"
             },

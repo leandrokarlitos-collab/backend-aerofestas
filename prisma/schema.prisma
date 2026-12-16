@@ -565,6 +565,10 @@ model PagamentoMonitor {
   tipo            String   @default("diaria") // "diaria" ou "diverso" (pagamento que não corresponde a uma diária)
   descricao       String? // Descrição livre do pagamento (usada em pagamentos "diverso")
   indicacoes      Int      @default(0) // Nº de indicações pagas neste lançamento (R$ 20,00 cada, somado ao total)
+  receiptUrl      String? // URL do comprovante anexado (imagem/PDF no Firebase Storage)
+  receiptAuthCode String? // Código único do comprovante (E2E PIX / autenticação) para evitar duplicidade
+
+  @@index([receiptAuthCode])
 }
 
 model Funcionario {
@@ -639,8 +643,10 @@ model Transaction {
   paymentMethod String? // PIX, Boleto, etc.
   eventId       Float? // Vincula receita a evento (NULL para entradas avulsas)
   accountId     String? // Vincula a transação a uma conta bancária
-  declaredBy    String? // Quem declarou o gasto (quando a conta é "Não Declarada")
-  expenseDetail String? // Detalhe do gasto: combustível (Diesel/Gasolina/Etanol), alimentação (Marmitex/Lanche/Outros)
+  declaredBy      String? // Quem declarou o gasto (quando a conta é "Não Declarada")
+  expenseDetail   String? // Detalhe do gasto: combustível (Diesel/Gasolina/Etanol), alimentação (Marmitex/Lanche/Outros)
+  receiptUrl      String? // URL do comprovante anexado (imagem/PDF no Firebase Storage)
+  receiptAuthCode String? // Código único do comprovante (E2E PIX, autenticação ou chave NFC-e) para evitar duplicidade
 
   // Auditoria
   createdBy String?
@@ -648,6 +654,8 @@ model Transaction {
 
   // Relacionamento opcional
   account BankAccount? @relation(fields: [accountId], references: [id])
+
+  @@index([receiptAuthCode])
 }
 
 // --- CADASTROS FINANCEIROS ---

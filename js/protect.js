@@ -43,6 +43,7 @@ const API_BASE_URL = "https://backend-aerofestas-production.up.railway.app";
         console.error('Erro de autenticação:', error);
         localStorage.removeItem('authToken');
         localStorage.removeItem('userData');
+        sessionStorage.setItem('redirectAfterLogin', window.location.href);
         window.location.href = 'login.html';
     }
 })();

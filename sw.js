@@ -1,5 +1,8 @@
 // Manter em sincronia com APP_VERSION em js/nav.js
-const CACHE_NAME = 'aero-festas-v3.31.5';
+const CACHE_NAME = 'aero-festas-v3.32.2';
+const SHARED_RECEIPT_CACHE = 'aero-shared-receipt-v1';
+const SHARED_RECEIPT_KEY = '/__shared_receipt_file__';
+
 const ASSETS_TO_CACHE = [
     '/',
     '/index.html',
@@ -84,20 +87,18 @@ self.addEventListener('install', (event) => {
     event.waitUntil(
         caches.open(CACHE_NAME).then((cache) => {
             console.log('📦 PWA: Cacheando assets essenciais...');
-            // addAll falha se qualquer um falhar. Usamos map para tentar individualmente se necessário?
-            // Mas para PWA instalável, o cache inicial deve ser íntegro.
             return cache.addAll(ASSETS_TO_CACHE);
         }).then(() => self.skipWaiting())
     );
 });
 
-// Ativação - Limpeza de caches antigos
+// Ativação - Limpeza de caches antigos (preserva fila temporária do Share Target)
 self.addEventListener('activate', (event) => {
     event.waitUntil(
         caches.keys().then((cacheNames) => {
             return Promise.all(
                 cacheNames.map((cacheName) => {
-                    if (cacheName !== CACHE_NAME) {
+                    if (cacheName !== CACHE_NAME && cacheName !== SHARED_RECEIPT_CACHE) {
                         console.log('🗑️ PWA: Removendo cache antigo:', cacheName);
                         return caches.delete(cacheName);
                     }
@@ -107,10 +108,59 @@ self.addEventListener('activate', (event) => {
     );
 });
 
+async function handleSharedReceiptPost(request) {
+    try {
+        const formData = await request.formData();
+        let file = formData.get('comprovante');
+        if (!file || typeof file === 'string') {
+            for (const [, value] of formData.entries()) {
+                if (value && typeof value !== 'string' && typeof value.arrayBuffer === 'function') {
+                    file = value;
+                    break;
+                }
+            }
+        }
+
+        const title = String(formData.get('title') || '').trim();
+        const text = String(formData.get('text') || '').trim();
+        const sharedUrl = String(formData.get('url') || '').trim();
+        const hint = [title, text, sharedUrl].filter(Boolean).join(' — ').slice(0, 500);
+
+        if (file && typeof file !== 'string') {
+            const cache = await caches.open(SHARED_RECEIPT_CACHE);
+            const buf = await file.arrayBuffer();
+            const headers = new Headers({
+                'Content-Type': file.type || 'application/octet-stream',
+                'X-File-Name': encodeURIComponent(file.name || 'comprovante'),
+                'X-Shared-Hint': encodeURIComponent(hint),
+                'X-Shared-At': String(Date.now()),
+            });
+            await cache.put(SHARED_RECEIPT_KEY, new Response(buf, { headers }));
+            return Response.redirect('/Sistema%20Gest%C3%A3o%20Financeira.html?sharedReceipt=1', 303);
+        }
+
+        const qs = hint ? `?openReceipt=1&hint=${encodeURIComponent(hint)}` : '?openReceipt=1';
+        return Response.redirect(`/Sistema%20Gest%C3%A3o%20Financeira.html${qs}`, 303);
+    } catch (err) {
+        console.error('❌ PWA Share Target erro:', err);
+        return Response.redirect('/Sistema%20Gest%C3%A3o%20Financeira.html?openReceipt=1&shareError=1', 303);
+    }
+}
+
 // Fetch - Estratégia Stale-While-Revalidate (Apenas recursos locais)
 self.addEventListener('fetch', (event) => {
     const { request } = event;
     const url = new URL(request.url);
+
+    // PWA Share Target: "Compartilhar → Aero Festas" envia o comprovante aqui
+    if (url.origin === self.location.origin && url.pathname === '/share-receipt') {
+        if (request.method === 'POST') {
+            event.respondWith(handleSharedReceiptPost(request));
+            return;
+        }
+        event.respondWith(Response.redirect('/Sistema%20Gest%C3%A3o%20Financeira.html?openReceipt=1', 302));
+        return;
+    }
 
     // Ignora requisições de API, websockets, extensões e CDNs EXTERNOS
     if (url.pathname.includes('/api/') ||
@@ -146,9 +196,9 @@ self.addEventListener('fetch', (event) => {
                 })
                 .catch(() => {
                     // Offline fallback
-                    return cachedResponse || new Response('Offline', { 
-                        status: 503, 
-                        statusText: 'Service Unavailable' 
+                    return cachedResponse || new Response('Offline', {
+                        status: 503,
+                        statusText: 'Service Unavailable'
                     });
                 });
 

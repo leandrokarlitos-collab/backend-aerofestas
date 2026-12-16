@@ -145,6 +145,58 @@ export const api = {
         }
     },
 
+    // Geração/chat unificado via Gemini 4 no servidor (Dashboard, Agenda, Financeiro)
+    gerarIA: async (payload) => {
+        try {
+            const token = getToken();
+            const res = await fetch(`${BASE_URL}/admin/ai/generate`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+                body: JSON.stringify(payload)
+            });
+            const json = await res.json().catch(() => ({}));
+            return { ok: res.ok, status: res.status, ...json };
+        } catch (e) {
+            console.error('Erro na geração IA:', e);
+            return { ok: false, status: 0, error: 'Erro de rede' };
+        }
+    },
+
+    // Leitura inteligente de comprovante (foto/print/PDF) via Gemini 4 + upload no Storage
+    analisarComprovanteIA: async (file, hint = '', targetHint = '') => {
+        try {
+            const token = getToken();
+            const fd = new FormData();
+            fd.append('file', file, file.name || 'comprovante.jpg');
+            if (hint && String(hint).trim()) {
+                fd.append('hint', String(hint).trim());
+            }
+            if (targetHint === 'gasto' || targetHint === 'monitor') {
+                fd.append('targetHint', targetHint);
+            }
+            const res = await fetch(`${BASE_URL}/admin/ai/parse-receipt`, {
+                method: 'POST',
+                headers: { 'Authorization': `Bearer ${token}` },
+                body: fd
+            });
+            const json = await res.json().catch(() => ({}));
+            return { ok: res.ok, status: res.status, ...json };
+        } catch (e) {
+            console.error('Erro ao analisar comprovante com IA:', e);
+            return { ok: false, status: 0, error: 'Erro de rede ao enviar o comprovante.' };
+        }
+    },
+
+    getStatusIA: async () => {
+        try {
+            const token = getToken();
+            const res = await fetch(`${BASE_URL}/admin/ai/status`, {
+                headers: { 'Authorization': `Bearer ${token}` }
+            });
+            return res.ok ? await res.json() : { configured: false };
+        } catch (e) { return { configured: false }; }
+    },
+
     // Criação (POST / existente): grava os campos básicos { name, phone, address, cpf }
     criarCliente: async (dados) => {
         try {

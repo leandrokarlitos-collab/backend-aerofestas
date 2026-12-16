@@ -460,7 +460,9 @@
                                 // Vínculo real gasto↔evento (Transaction.eventId). Não confundir com
                                 // `eventoId`, usado só pelos gastos virtuais de locação externa abaixo.
                                 eventId: t.eventId != null ? String(t.eventId) : null,
-                                comprovantes: []
+                                receiptUrl: t.receiptUrl || null,
+                                receiptAuthCode: t.receiptAuthCode || null,
+                                comprovantes: t.receiptUrl ? [t.receiptUrl] : []
                             };
                         });
 
@@ -585,7 +587,12 @@
                         eventoId: p.eventoId,
                         dataPagamento: p.dataPagamento,
                         foiMotorista: p.foiMotorista,
-                        observacoes: p.observacoes
+                        observacoes: p.observacoes,
+                        tipo: p.tipo || 'diaria',
+                        descricao: p.descricao || '',
+                        horasDiaria: p.horasDiaria != null ? p.horasDiaria : 11,
+                        receiptUrl: p.receiptUrl || null,
+                        receiptAuthCode: p.receiptAuthCode || null
                     }));
 
                     // 9. Mapeia FUNCIONÁRIOS
@@ -786,6 +793,9 @@
                     const eventoCell = linkedEventId
                         ? `<a href="./Agenda%20de%20eventos.html?editEvent=${encodeURIComponent(linkedEventId)}" class="inline-flex items-center gap-1 text-indigo-700 hover:text-indigo-900 hover:underline transition-colors text-sm" title="Abrir evento na Agenda"><i class="fa-solid ${isFromEvent ? 'fa-truck-arrow-right' : 'fa-calendar-check'} text-[11px]"></i> ${escapeHtml(g.evento || 'Evento')}</a>`
                         : '<span class="text-gray-300">—</span>';
+                    const receiptBtn = g.receiptUrl
+                        ? `<a href="${escapeHtml(g.receiptUrl)}" target="_blank" rel="noopener noreferrer" class="text-emerald-600 hover:text-emerald-800 transition-colors" title="Abrir comprovante anexado"><i class="fa-solid fa-file-invoice"></i></a>`
+                        : '';
                     const editBtn = g.bloqueado
                         ? ''
                         : `<button onclick="editarGasto('${g.id}')" class="text-indigo-600 hover:text-indigo-900 transition-colors" title="Editar Gasto"><i class="fa-solid fa-edit"></i></button>`;
@@ -816,7 +826,7 @@
                                         <td class="font-bold text-red-600">${formatarMoeda(g.valor)}</td>
                                         <td>
                                             <div class="flex space-x-2">
-                                                ${editBtn}${delBtn}${histBtn}
+                                                ${receiptBtn}${editBtn}${delBtn}${histBtn}
                                             </div>
                                         </td>
                                     </tr>
@@ -2077,6 +2087,7 @@
                             </td>
                             <td class="border-b border-gray-100">
                                 <div class="flex items-center gap-2">
+                                    ${p.receiptUrl ? `<a href="${escapeHtml(p.receiptUrl)}" target="_blank" rel="noopener noreferrer" class="w-8 h-8 rounded-lg flex items-center justify-center text-emerald-600 hover:bg-emerald-50 hover:text-emerald-800 transition-all" title="Abrir comprovante anexado"><i class="fa-solid fa-file-invoice"></i></a>` : ''}
                                     <button onclick="editarPagamentoMonitor('${p.id}')" 
                                             class="w-8 h-8 rounded-lg flex items-center justify-center text-indigo-500 hover:bg-indigo-50 hover:text-indigo-700 transition-all" 
                                             title="Editar Pagamento">
@@ -3887,6 +3898,16 @@
                 if (inputDeclarante) inputDeclarante.value = gasto.declaredBy || '';
                 window.atualizarDetalheGasto(gasto.detalhe);
                 popularSelectEventoGasto(gasto.data, gasto.eventId);
+                if (typeof window.resetReceiptModalState === 'function') {
+                    window.resetReceiptModalState({
+                        url: gasto.receiptUrl || null,
+                        authCode: gasto.receiptAuthCode || null,
+                        fileName: gasto.receiptUrl ? 'Comprovante anexado' : ''
+                    });
+                }
+                if (typeof window.setReceiptTargetType === 'function') {
+                    window.setReceiptTargetType('gasto', { hideSwitcher: true });
+                }
 
                 const btnSubmit = form.querySelector('button[type="submit"]');
                 if (btnSubmit) btnSubmit.innerHTML = '<i class="fa-solid fa-save mr-2"></i> Atualizar Gasto';
@@ -4541,9 +4562,17 @@
                 const wrap = getById('gasto-detalhe-wrap');
                 const label = getById('gasto-detalhe-label');
                 const box = getById('gasto-detalhe-opcoes');
+                const fuelWrap = getById('gasto-fuel-extra-wrap');
                 if (!wrap || !box) return;
                 const cat = normalizarTexto(getById('gasto-categoria')?.value);
                 const regra = DETALHES_POR_CATEGORIA.find(r => cat.includes(r.match));
+                const isFuelCat = cat.includes('combust');
+                if (fuelWrap) {
+                    fuelWrap.classList.toggle('hidden', !isFuelCat);
+                    if (isFuelCat && typeof window.carregarVeiculosCombustivel === 'function') {
+                        window.carregarVeiculosCombustivel();
+                    }
+                }
                 if (!regra) { wrap.classList.add('hidden'); box.innerHTML = ''; return; }
                 if (label) label.textContent = regra.label;
                 const jaMarcados = new Set((marcados || '').split('/').map(s => s.trim()).filter(Boolean));
@@ -4556,6 +4585,1166 @@
 
             getById('gasto-conta')?.addEventListener('change', window.atualizarDeclaranteGasto);
             getById('gasto-categoria')?.addEventListener('change', () => window.atualizarDetalheGasto());
+
+            // ========== LEITOR INTELIGENTE DE COMPROVANTES (GEMINI 4 + PWA SHARE TARGET) ==========
+            const SHARED_RECEIPT_CACHE_NAME = 'aero-shared-receipt-v1';
+            const SHARED_RECEIPT_KEY_PATH = '/__shared_receipt_file__';
+
+            const receiptState = {
+                file: null,
+                localPreviewUrl: null,
+                url: null,
+                authCode: null,
+                fileName: '',
+                baseMerchant: '',
+                lastAutoFuelDesc: null,
+                analyzing: false,
+                vehiclesLoaded: false,
+                vehicles: []
+            };
+
+            function getCurrentUserInfo() {
+                try { return JSON.parse(localStorage.getItem('userData') || '{}') || {}; } catch (_) { return {}; }
+            }
+
+            function getDefaultAccountStorageKey() {
+                const u = getCurrentUserInfo();
+                const id = (u.email || u.id || u.name || 'default').toString().toLowerCase();
+                return `aero_default_expense_account_v1:${id}`;
+            }
+
+            function getSavedDefaultAccountId() {
+                try { return localStorage.getItem(getDefaultAccountStorageKey()) || ''; } catch (_) { return ''; }
+            }
+
+            function saveDefaultAccountId(accountId) {
+                if (!accountId) return;
+                try { localStorage.setItem(getDefaultAccountStorageKey(), String(accountId)); } catch (_) { /* */ }
+            }
+
+            function formatDecimalBr(num) {
+                const n = Number(num);
+                if (!Number.isFinite(n) || n <= 0) return '';
+                return n.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            }
+
+            window.carregarVeiculosCombustivel = async (preloaded) => {
+                const sel = getById('gasto-fuel-vehicle');
+                if (!sel) return;
+                if (Array.isArray(preloaded) && preloaded.length) {
+                    receiptState.vehicles = preloaded;
+                    receiptState.vehiclesLoaded = true;
+                } else if (!receiptState.vehiclesLoaded && window.api?.getVeiculos) {
+                    try {
+                        const list = await window.api.getVeiculos();
+                        receiptState.vehicles = (Array.isArray(list) ? list : []).filter(v => v && v.active !== false);
+                        receiptState.vehiclesLoaded = true;
+                    } catch (_) { /* */ }
+                }
+                const currentVal = sel.value;
+                sel.innerHTML = '<option value="">Veículo (opcional)</option>' +
+                    receiptState.vehicles.map(v => {
+                        const label = v.plate ? `${v.name} (${v.plate})` : v.name;
+                        return `<option value="${escapeHtml(v.name)}">${escapeHtml(label)}</option>`;
+                    }).join('');
+                if (currentVal) sel.value = currentVal;
+            };
+
+            function atualizarDescricaoCombustivel() {
+                const cat = normalizarTexto(getById('gasto-categoria')?.value);
+                if (!cat.includes('combust')) return;
+
+                const descEl = getById('gasto-descricao');
+                const litersEl = getById('gasto-fuel-liters');
+                const vehicleEl = getById('gasto-fuel-vehicle');
+                const valorEl = getById('gasto-valor');
+                if (!descEl || !litersEl) return;
+
+                const litersRaw = String(litersEl.value || '').replace(',', '.');
+                const liters = parseFloat(litersRaw);
+                const vehicle = vehicleEl?.value?.trim() || '';
+                const totalVal = parseFloat(valorEl?.value);
+                const checkedFuels = Array.from(document.querySelectorAll('.gasto-detalhe-check:checked')).map(c => c.value);
+                const fuelLabel = checkedFuels.join('/') || '';
+
+                // Atualiza destaque visual do input de litros quando preenchido
+                if (Number.isFinite(liters) && liters > 0) {
+                    litersEl.classList.remove('border-amber-500', 'ring-2', 'ring-amber-300');
+                }
+
+                let desc = descEl.value.trim();
+
+                // Remove bloco anterior de litros e veículo para remontar limpo
+                let cleanDesc = desc
+                    .replace(/\s*[—\-]\s*\d+(?:[.,]\d+)?\s*(?:l|lt|litros?)(?:\s*\(R\$\s*[\d.,]+\/L\))?/gi, '')
+                    .replace(/\s*·\s*[^·—]+$/g, '')
+                    .trim();
+
+                if (!cleanDesc) {
+                    const posto = receiptState.baseMerchant ? ` — ${receiptState.baseMerchant}` : '';
+                    cleanDesc = `Abastecimento${fuelLabel ? ' ' + fuelLabel : ''}${posto}`;
+                } else if (fuelLabel && /^abastecimento\b/i.test(cleanDesc) && !normalizarTexto(cleanDesc).includes(normalizarTexto(fuelLabel))) {
+                    cleanDesc = cleanDesc.replace(/^abastecimento\b/i, `Abastecimento ${fuelLabel}`);
+                }
+
+                if (Number.isFinite(liters) && liters > 0) {
+                    const litersStr = formatDecimalBr(liters);
+                    let priceTag = '';
+                    if (Number.isFinite(totalVal) && totalVal > 0) {
+                        const perL = totalVal / liters;
+                        if (perL >= 1 && perL <= 30) {
+                            priceTag = ` (R$ ${formatDecimalBr(perL)}/L)`;
+                        }
+                    }
+                    // Se houver " — Posto...", insere os litros logo antes do posto
+                    const dashIdx = cleanDesc.indexOf(' — ');
+                    if (dashIdx > 0) {
+                        cleanDesc = `${cleanDesc.slice(0, dashIdx)} — ${litersStr} L${priceTag}${cleanDesc.slice(dashIdx)}`;
+                    } else {
+                        cleanDesc = `${cleanDesc} — ${litersStr} L${priceTag}`;
+                    }
+                }
+
+                if (vehicle) {
+                    cleanDesc = `${cleanDesc} · ${vehicle}`;
+                }
+
+                descEl.value = cleanDesc;
+                receiptState.lastAutoFuelDesc = cleanDesc;
+            }
+
+            getById('gasto-fuel-liters')?.addEventListener('input', atualizarDescricaoCombustivel);
+            getById('gasto-fuel-vehicle')?.addEventListener('change', atualizarDescricaoCombustivel);
+            getById('gasto-valor')?.addEventListener('change', () => {
+                if (getById('gasto-fuel-liters')?.value) atualizarDescricaoCombustivel();
+            });
+            getById('gasto-detalhe-opcoes')?.addEventListener('change', () => {
+                if (getById('gasto-fuel-liters')?.value || getById('gasto-fuel-vehicle')?.value) {
+                    atualizarDescricaoCombustivel();
+                }
+            });
+
+            function renderReceiptPanel() {
+                const loadingEl = getById('gasto-receipt-loading');
+                const previewWrap = getById('gasto-receipt-preview-wrap');
+                const previewImg = getById('gasto-receipt-preview-img');
+                const previewPdf = getById('gasto-receipt-preview-pdf');
+                const previewName = getById('gasto-receipt-filename');
+                const previewLink = getById('gasto-receipt-open-link');
+                const reanalyzeBtn = getById('gasto-receipt-reanalyze-btn');
+
+                if (loadingEl) loadingEl.classList.toggle('hidden', !receiptState.analyzing);
+
+                const hasAttachment = Boolean(receiptState.file || receiptState.url);
+                if (previewWrap) previewWrap.classList.toggle('hidden', !hasAttachment);
+                if (reanalyzeBtn) reanalyzeBtn.classList.toggle('hidden', !receiptState.file || receiptState.analyzing);
+
+                if (!hasAttachment) return;
+
+                const isPdf = (receiptState.file && receiptState.file.type === 'application/pdf') ||
+                    (receiptState.url && /\.pdf(\?|$)/i.test(receiptState.url));
+                const displaySrc = receiptState.localPreviewUrl || receiptState.url || '';
+
+                if (previewImg) {
+                    if (!isPdf && displaySrc) {
+                        previewImg.src = displaySrc;
+                        previewImg.classList.remove('hidden');
+                    } else {
+                        previewImg.classList.add('hidden');
+                    }
+                }
+                if (previewPdf) {
+                    previewPdf.classList.toggle('hidden', !isPdf);
+                }
+                if (previewName) {
+                    previewName.textContent = receiptState.fileName || receiptState.file?.name || 'Comprovante anexado';
+                }
+                if (previewLink) {
+                    if (displaySrc) {
+                        previewLink.href = displaySrc;
+                        previewLink.classList.remove('hidden');
+                    } else {
+                        previewLink.classList.add('hidden');
+                    }
+                }
+            }
+
+            window.resetReceiptModalState = ({ url = null, authCode = null, fileName = '' } = {}) => {
+                if (receiptState.localPreviewUrl) {
+                    try { URL.revokeObjectURL(receiptState.localPreviewUrl); } catch (_) { /* */ }
+                }
+                receiptState.file = null;
+                receiptState.localPreviewUrl = null;
+                receiptState.url = url || null;
+                receiptState.authCode = authCode || null;
+                receiptState.fileName = fileName || '';
+                receiptState.baseMerchant = '';
+                receiptState.lastAutoFuelDesc = null;
+                receiptState.analyzing = false;
+
+                const fileInput = getById('gasto-receipt-input');
+                if (fileInput) fileInput.value = '';
+                const hintInput = getById('gasto-receipt-hint');
+                if (hintInput) hintInput.value = '';
+                const litersInput = getById('gasto-fuel-liters');
+                if (litersInput) {
+                    litersInput.value = '';
+                    litersInput.classList.remove('border-amber-500', 'ring-2', 'ring-amber-300');
+                }
+                const vehicleSel = getById('gasto-fuel-vehicle');
+                if (vehicleSel) vehicleSel.value = '';
+
+                const notesEl = getById('gasto-receipt-notes');
+                if (notesEl) { notesEl.classList.add('hidden'); notesEl.innerHTML = ''; }
+                const dupEl = getById('gasto-receipt-duplicate');
+                if (dupEl) { dupEl.classList.add('hidden'); dupEl.innerHTML = ''; }
+                const badgeEl = getById('gasto-receipt-ai-badge');
+                if (badgeEl) { badgeEl.classList.add('hidden'); badgeEl.textContent = ''; }
+
+                receiptState.lastParsedData = null;
+                receiptState.matchedPendingIds = [];
+                receiptState.monitorActionMode = 'novo';
+                receiptState.awaitingChoice = false;
+                getById('gasto-receipt-choose-box')?.classList.add('hidden');
+                getById('gasto-receipt-panel')?.classList.remove('hidden');
+
+                renderReceiptPanel();
+            };
+
+            // ========== SELETOR GASTO COMUM vs PAGAMENTO DE MONITOR NO MODAL ==========
+            receiptState.targetType = 'gasto';
+            receiptState.awaitingChoice = false;
+            receiptState.monitorsLoaded = false;
+            receiptState.monitors = [];
+            receiptState.pendingMonitorPayments = [];
+            receiptState.matchedPendingIds = [];
+            receiptState.monitorActionMode = 'novo';
+            receiptState.lastParsedData = null;
+
+            function abrirEscolhaDestinoComprovante(file, hint = '') {
+                if (!file) return;
+                if (receiptState.localPreviewUrl) {
+                    try { URL.revokeObjectURL(receiptState.localPreviewUrl); } catch (_) { /* */ }
+                }
+                receiptState.file = file;
+                receiptState.fileName = file.name || 'comprovante';
+                receiptState.localPreviewUrl = URL.createObjectURL(file);
+                receiptState.analyzing = false;
+                receiptState.awaitingChoice = true;
+
+                const hintEl = getById('gasto-receipt-hint');
+                if (hint && hintEl && !hintEl.value) hintEl.value = hint;
+
+                const titleEl = getById('add-gasto-modal-title');
+                if (titleEl) titleEl.textContent = 'Classificar Comprovante';
+
+                const badgeEl = getById('gasto-receipt-ai-badge');
+                if (badgeEl) badgeEl.classList.add('hidden');
+                getById('gasto-receipt-notes')?.classList.add('hidden');
+                getById('gasto-receipt-duplicate')?.classList.add('hidden');
+
+                // Mostra prévia + 2 botões grandes (esconde os formulários até escolher)
+                getById('gasto-receipt-choose-box')?.classList.remove('hidden');
+                getById('gasto-target-switcher')?.classList.add('hidden');
+                getById('form-gasto')?.classList.add('hidden');
+                getById('form-gasto-monitor')?.classList.add('hidden');
+                renderReceiptPanel();
+            }
+
+            function atualizarCardConfirmacaoMonitor() {
+                const monSel = getById('mon-rec-monitor');
+                const avulsoInput = getById('mon-rec-nome-avulso');
+                const quickNomeEl = getById('mon-rec-quick-nome');
+                const quickStatusTag = getById('mon-rec-quick-status-tag');
+                const quickValorEl = getById('mon-rec-quick-valor');
+                const valorEl = getById('mon-rec-valor');
+                const dataEl = getById('mon-rec-data-pagamento');
+                const quickDataEl = getById('mon-rec-quick-data');
+
+                if (!monSel) return;
+                const isAvulso = monSel.value === 'NAO_CADASTRADO' || !monSel.value;
+                const monObj = !isAvulso ? receiptState.monitors.find(m => String(m.id) === String(monSel.value)) : null;
+                const nomeExibido = isAvulso
+                    ? (avulsoInput?.value.trim() || '')
+                    : (monObj?.nome || '');
+
+                if (quickNomeEl && document.activeElement !== quickNomeEl) {
+                    quickNomeEl.value = nomeExibido;
+                }
+                if (quickValorEl && document.activeElement !== quickValorEl && valorEl) {
+                    quickValorEl.value = valorEl.value;
+                }
+                if (quickDataEl && dataEl) {
+                    quickDataEl.textContent = dataEl.value ? formatarData(dataEl.value) : 'Hoje';
+                }
+                if (quickStatusTag) {
+                    if (isAvulso) {
+                        quickStatusTag.textContent = 'Avulso (não cadastrado)';
+                        quickStatusTag.className = 'inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800';
+                    } else {
+                        quickStatusTag.textContent = 'Monitor cadastrado';
+                        quickStatusTag.className = 'inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-800';
+                    }
+                }
+            }
+
+            function getPendingMonitorPaymentsSource() {
+                if (Array.isArray(receiptState.pendingMonitorPayments) && receiptState.pendingMonitorPayments.length) {
+                    return receiptState.pendingMonitorPayments;
+                }
+                return (state.pagamentosMonitores || []).filter(p => p.statusPagamento !== 'Executado');
+            }
+
+            async function carregarMonitoresComprovante(preloaded) {
+                const sel = getById('mon-rec-monitor');
+                if (!sel) return;
+                if (Array.isArray(preloaded) && preloaded.length) {
+                    receiptState.monitors = preloaded;
+                    receiptState.monitorsLoaded = true;
+                } else if (!receiptState.monitorsLoaded) {
+                    if (Array.isArray(state.monitores) && state.monitores.length) {
+                        receiptState.monitors = state.monitores;
+                        receiptState.monitorsLoaded = true;
+                    } else if (window.api?.getMonitores) {
+                        try {
+                            const resp = await window.api.getMonitores(1, 300);
+                            const arr = Array.isArray(resp) ? resp : (resp?.data || resp?.monitores || []);
+                            receiptState.monitors = arr;
+                            receiptState.monitorsLoaded = true;
+                        } catch (_) { /* */ }
+                    }
+                }
+
+                const prevVal = sel.value;
+                sel.innerHTML = '<option value="">-- Selecione o monitor --</option>' +
+                    '<option value="NAO_CADASTRADO">👤 Monitor avulso (não cadastrado)</option>' +
+                    receiptState.monitors.map(m => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.nome)}</option>`).join('');
+                if (prevVal && Array.from(sel.options).some(o => o.value === prevVal)) {
+                    sel.value = prevVal;
+                }
+            }
+
+            function popularSelectEventoMonitorComprovante(dataStr, selectedId) {
+                const sel = getById('mon-rec-evento');
+                if (!sel) return;
+                const ym = (dataStr || '').slice(0, 7);
+                const doMes = (state.eventos || [])
+                    .filter(e => !e.cancelado && finCountsInMonth(e, ym) === 1)
+                    .sort((a, b) => String(a.data).localeCompare(String(b.data)));
+                const selecionado = selectedId ? String(selectedId) : '';
+                sel.innerHTML = '<option value="">Sem vínculo</option>' + doMes.map(e =>
+                    `<option value="${e.id}" ${String(e.id) === selecionado ? 'selected' : ''}>${formatarData(e.data)} — ${escapeHtml(e.contratante || 'Sem cliente')}</option>`
+                ).join('');
+            }
+
+            function atualizarResumoBaixaMonitor() {
+                const resumoEl = getById('mon-rec-baixa-resumo');
+                if (!resumoEl) return;
+                const checked = Array.from(document.querySelectorAll('.mon-rec-pending-check:checked'));
+                const totalSel = checked.reduce((acc, el) => acc + (parseFloat(el.dataset.valor) || 0), 0);
+                const valorComp = parseFloat(getById('mon-rec-valor')?.value || getById('gasto-valor')?.value || '0') || 0;
+
+                if (checked.length === 0) {
+                    resumoEl.innerHTML = '<span class="text-amber-700">Marque 1 ou mais pagamentos pendentes acima para dar baixa.</span>';
+                    return;
+                }
+
+                let diffBadge = '';
+                if (valorComp > 0) {
+                    const diff = Math.abs(totalSel - valorComp);
+                    if (diff <= 0.05) {
+                        diffBadge = '<span class="ml-2 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-xs"><i class="fa-solid fa-check mr-1"></i>Bate com o comprovante!</span>';
+                    } else {
+                        diffBadge = `<span class="ml-2 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-semibold text-xs">Comprovante: ${formatarMoeda(valorComp)} (dif. ${formatarMoeda(diff)})</span>`;
+                    }
+                }
+                resumoEl.innerHTML = `<span>Selecionados (${checked.length}): <strong>${formatarMoeda(totalSel)}</strong></span>${diffBadge}`;
+            }
+
+            function setMonitorSubMode(mode) {
+                receiptState.monitorActionMode = mode === 'baixa' ? 'baixa' : 'novo';
+                const isBaixa = receiptState.monitorActionMode === 'baixa';
+                getById('mon-rec-baixa-box')?.classList.toggle('hidden', !isBaixa);
+                getById('mon-rec-novo-box')?.classList.toggle('hidden', isBaixa);
+
+                const btnBaixa = getById('mon-rec-mode-baixa-btn');
+                const btnNovo = getById('mon-rec-mode-novo-btn');
+                if (btnBaixa) {
+                    btnBaixa.className = isBaixa
+                        ? 'px-3 py-1.5 rounded-md text-xs font-bold bg-indigo-600 text-white shadow-sm'
+                        : 'px-3 py-1.5 rounded-md text-xs font-semibold bg-white/80 text-gray-700 border border-gray-300';
+                }
+                if (btnNovo) {
+                    btnNovo.className = !isBaixa
+                        ? 'px-3 py-1.5 rounded-md text-xs font-bold bg-indigo-600 text-white shadow-sm'
+                        : 'px-3 py-1.5 rounded-md text-xs font-semibold bg-white/80 text-gray-700 border border-gray-300';
+                }
+
+                const submitBtn = getById('mon-rec-submit-btn');
+                if (submitBtn) {
+                    submitBtn.innerHTML = isBaixa
+                        ? '<i class="fa-solid fa-check-double mr-2"></i> Confirmar Baixa do Monitor'
+                        : '<i class="fa-solid fa-check mr-2"></i> Confirmar Pagamento';
+                }
+                atualizarResumoBaixaMonitor();
+                atualizarCardConfirmacaoMonitor();
+            }
+
+            function renderPendentesMonitorComprovante(preselectedIds = null) {
+                const monitorId = getById('mon-rec-monitor')?.value || '';
+                const avulsoWrap = getById('mon-rec-avulso-wrap');
+                const isAvulso = monitorId === 'NAO_CADASTRADO';
+                if (avulsoWrap) avulsoWrap.classList.toggle('hidden', !isAvulso);
+
+                const avulsoNome = normalizarTexto(getById('mon-rec-nome-avulso')?.value || '');
+                const allPending = getPendingMonitorPaymentsSource();
+
+                const matchingPending = allPending.filter(p => {
+                    if (monitorId && !isAvulso) return String(p.monitorId || '') === String(monitorId);
+                    if (isAvulso && avulsoNome.length >= 3) {
+                        const pNorm = normalizarTexto(p.nome || '');
+                        return pNorm.includes(avulsoNome) || avulsoNome.includes(pNorm);
+                    }
+                    return false;
+                });
+
+                const pendingSection = getById('mon-rec-pending-section');
+                const listEl = getById('mon-rec-pending-list');
+                const countEl = getById('mon-rec-pending-count');
+
+                if (!matchingPending.length) {
+                    if (pendingSection) pendingSection.classList.add('hidden');
+                    if (listEl) listEl.innerHTML = '';
+                    setMonitorSubMode('novo');
+                    return;
+                }
+
+                if (pendingSection) pendingSection.classList.remove('hidden');
+                if (countEl) countEl.textContent = `${matchingPending.length} pendente${matchingPending.length > 1 ? 's' : ''}`;
+
+                const selectedSet = new Set(Array.isArray(preselectedIds) ? preselectedIds : (receiptState.matchedPendingIds || []));
+
+                // Se nenhum veio pré-marcado mas o valor bate com 1 pendente ou com a soma de todos, marca automaticamente
+                if (selectedSet.size === 0) {
+                    const compVal = parseFloat(getById('mon-rec-valor')?.value || getById('gasto-valor')?.value || '0') || 0;
+                    if (compVal > 0) {
+                        const single = matchingPending.find(p => Math.abs((Number(p.pagamento) || 0) - compVal) <= 0.05);
+                        if (single) {
+                            selectedSet.add(single.id);
+                        } else if (matchingPending.length > 1) {
+                            const sumAll = matchingPending.reduce((a, p) => a + (Number(p.pagamento) || 0), 0);
+                            if (Math.abs(sumAll - compVal) <= 0.05) {
+                                matchingPending.forEach(p => selectedSet.add(p.id));
+                            }
+                        }
+                    }
+                }
+
+                if (listEl) {
+                    listEl.innerHTML = matchingPending.map(p => {
+                        const val = Number(p.pagamento) || 0;
+                        const tipoTag = p.tipo === 'diverso' ? 'Diverso' : 'Diária';
+                        const detalhe = p.descricao || p.observacoes || '';
+                        const checked = selectedSet.has(p.id) ? 'checked' : '';
+                        return `
+                            <label class="flex items-start gap-2.5 p-2.5 rounded-lg bg-white/90 dark:bg-slate-900/60 border border-indigo-200/80 cursor-pointer hover:border-indigo-400 transition-colors">
+                                <input type="checkbox" class="mon-rec-pending-check mt-1 w-4 h-4 text-indigo-600 rounded"
+                                    value="${escapeHtml(p.id)}" data-valor="${val.toFixed(2)}" ${checked}>
+                                <div class="flex-1 min-w-0">
+                                    <div class="flex items-center justify-between gap-2">
+                                        <span class="text-sm font-semibold text-gray-800">${formatarData(p.data)} · ${escapeHtml(tipoTag)}</span>
+                                        <span class="text-sm font-bold text-indigo-700">${formatarMoeda(val)}</span>
+                                    </div>
+                                    ${detalhe ? `<div class="text-xs text-gray-500 truncate mt-0.5">${escapeHtml(detalhe)}</div>` : ''}
+                                </div>
+                            </label>`;
+                    }).join('');
+                }
+
+                setMonitorSubMode('baixa');
+            }
+
+            window.setReceiptTargetType = async (type, { hideSwitcher = false } = {}) => {
+                const isMonitor = type === 'monitor';
+                receiptState.targetType = isMonitor ? 'monitor' : 'gasto';
+
+                const switcher = getById('gasto-target-switcher');
+                if (switcher) switcher.classList.toggle('hidden', hideSwitcher);
+
+                const btnGasto = getById('target-btn-gasto');
+                const btnMonitor = getById('target-btn-monitor');
+                if (btnGasto) {
+                    btnGasto.className = !isMonitor
+                        ? 'flex-1 py-2.5 px-3 rounded-lg text-sm font-bold bg-indigo-600 text-white shadow-sm transition-all flex items-center justify-center gap-2'
+                        : 'flex-1 py-2.5 px-3 rounded-lg text-sm font-semibold text-gray-600 hover:bg-white/70 transition-all flex items-center justify-center gap-2';
+                }
+                if (btnMonitor) {
+                    btnMonitor.className = isMonitor
+                        ? 'flex-1 py-2.5 px-3 rounded-lg text-sm font-bold bg-indigo-600 text-white shadow-sm transition-all flex items-center justify-center gap-2'
+                        : 'flex-1 py-2.5 px-3 rounded-lg text-sm font-semibold text-gray-600 hover:bg-white/70 transition-all flex items-center justify-center gap-2';
+                }
+
+                const titleEl = getById('add-gasto-modal-title');
+                if (titleEl && !hideSwitcher) {
+                    titleEl.textContent = isMonitor ? 'Confirmar Pagamento de Monitor' : 'Gastos e Compras';
+                }
+
+                if (receiptState.awaitingChoice) return;
+
+                getById('form-gasto')?.classList.toggle('hidden', isMonitor);
+                getById('form-gasto-monitor')?.classList.toggle('hidden', !isMonitor);
+
+                if (isMonitor) {
+                    await carregarMonitoresComprovante();
+                    // Herda valores já preenchidos no formulário de gasto (ex.: comprovante já lido pela IA)
+                    const today = new Date().toISOString().split('T')[0];
+                    const dataGasto = getById('gasto-data')?.value || today;
+                    const valorGasto = getById('gasto-valor')?.value || '';
+                    const descGasto = getById('gasto-descricao')?.value || '';
+
+                    const monData = getById('mon-rec-data');
+                    const monDataPag = getById('mon-rec-data-pagamento');
+                    const monBaixaData = getById('mon-rec-baixa-data');
+                    const monValor = getById('mon-rec-valor');
+                    const monDesc = getById('mon-rec-descricao');
+
+                    if (monData && !monData.value) monData.value = dataGasto;
+                    if (monDataPag && !monDataPag.value) monDataPag.value = dataGasto;
+                    if (monBaixaData && !monBaixaData.value) monBaixaData.value = dataGasto;
+                    if (monValor && !monValor.value && valorGasto) monValor.value = valorGasto;
+                    if (monDesc && !monDesc.value && descGasto) monDesc.value = descGasto;
+
+                    // Se monitor ainda não selecionado e temos nome extraído do comprovante, pré-preenche avulso
+                    const monSel = getById('mon-rec-monitor');
+                    const avulsoInput = getById('mon-rec-nome-avulso');
+                    if (monSel && !monSel.value && receiptState.lastParsedData) {
+                        const d = receiptState.lastParsedData;
+                        if (d.matchedMonitorId && Array.from(monSel.options).some(o => o.value === d.matchedMonitorId)) {
+                            monSel.value = d.matchedMonitorId;
+                        } else if (d.monitorName || d.merchantName) {
+                            monSel.value = 'NAO_CADASTRADO';
+                            if (avulsoInput && !avulsoInput.value) {
+                                avulsoInput.value = d.monitorName || d.merchantName;
+                            }
+                        }
+                    }
+
+                    popularSelectEventoMonitorComprovante(monData?.value || today, getById('mon-rec-evento')?.value || null);
+                    renderPendentesMonitorComprovante();
+                    atualizarCardConfirmacaoMonitor();
+                }
+            };
+
+            // Sincronização bidirecional do card rápido de confirmação de Monitor (Nome + Valor)
+            getById('mon-rec-quick-nome')?.addEventListener('input', (e) => {
+                const typed = e.target.value;
+                const typedNorm = normalizarTexto(typed);
+                const monSel = getById('mon-rec-monitor');
+                const avulsoEl = getById('mon-rec-nome-avulso');
+                if (!monSel) return;
+                const exact = receiptState.monitors.find(m => normalizarTexto(m.nome) === typedNorm);
+                if (exact) {
+                    monSel.value = exact.id;
+                    if (avulsoEl) avulsoEl.value = '';
+                } else {
+                    monSel.value = 'NAO_CADASTRADO';
+                    if (avulsoEl) avulsoEl.value = typed;
+                }
+                atualizarCardConfirmacaoMonitor();
+            });
+            getById('mon-rec-quick-valor')?.addEventListener('input', (e) => {
+                const valorEl = getById('mon-rec-valor');
+                if (valorEl) valorEl.value = e.target.value;
+                atualizarResumoBaixaMonitor();
+            });
+            getById('mon-rec-valor')?.addEventListener('input', (e) => {
+                const quickVal = getById('mon-rec-quick-valor');
+                if (quickVal) quickVal.value = e.target.value;
+                atualizarResumoBaixaMonitor();
+            });
+            getById('mon-rec-data-pagamento')?.addEventListener('change', atualizarCardConfirmacaoMonitor);
+
+            getById('target-btn-gasto')?.addEventListener('click', () => window.setReceiptTargetType('gasto'));
+            getById('target-btn-monitor')?.addEventListener('click', () => window.setReceiptTargetType('monitor'));
+            getById('mon-rec-monitor')?.addEventListener('change', () => {
+                renderPendentesMonitorComprovante([]);
+                atualizarCardConfirmacaoMonitor();
+            });
+            getById('mon-rec-nome-avulso')?.addEventListener('input', atualizarCardConfirmacaoMonitor);
+            getById('mon-rec-nome-avulso')?.addEventListener('blur', () => renderPendentesMonitorComprovante([]));
+            getById('mon-rec-data')?.addEventListener('change', (e) => {
+                popularSelectEventoMonitorComprovante(e.target.value, getById('mon-rec-evento')?.value || null);
+            });
+            getById('mon-rec-mode-baixa-btn')?.addEventListener('click', () => setMonitorSubMode('baixa'));
+            getById('mon-rec-mode-novo-btn')?.addEventListener('click', () => setMonitorSubMode('novo'));
+            getById('mon-rec-pending-list')?.addEventListener('change', atualizarResumoBaixaMonitor);
+
+            getById('form-gasto-monitor')?.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                // Garante sincronização dos campos rápidos (Nome e Valor) mesmo com autofill/paste
+                const quickNomeVal = getById('mon-rec-quick-nome')?.value.trim() || '';
+                const quickValorVal = getById('mon-rec-quick-valor')?.value || '';
+                if (quickValorVal && getById('mon-rec-valor')) {
+                    getById('mon-rec-valor').value = quickValorVal;
+                }
+                if (quickNomeVal && getById('mon-rec-monitor') && !getById('mon-rec-monitor').value) {
+                    getById('mon-rec-monitor').value = 'NAO_CADASTRADO';
+                    if (getById('mon-rec-nome-avulso')) getById('mon-rec-nome-avulso').value = quickNomeVal;
+                }
+
+                const monitorId = getById('mon-rec-monitor')?.value || '';
+                const isAvulso = monitorId === 'NAO_CADASTRADO';
+                const nomeAvulso = (getById('mon-rec-nome-avulso')?.value.trim() || quickNomeVal);
+
+                if (!monitorId) {
+                    showToastModal('Selecione o monitor ou escolha "Monitor avulso".', true);
+                    return;
+                }
+                if (isAvulso && !nomeAvulso) {
+                    showToastModal('Informe o nome do monitor avulso.', true);
+                    return;
+                }
+
+                const submitBtn = getById('mon-rec-submit-btn');
+                const originalHtml = submitBtn ? submitBtn.innerHTML : '';
+                if (submitBtn) {
+                    submitBtn.disabled = true;
+                    submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-2"></i> Salvando...';
+                }
+
+                try {
+                    const today = new Date().toISOString().split('T')[0];
+
+                    if (receiptState.monitorActionMode === 'baixa') {
+                        const selectedIds = Array.from(document.querySelectorAll('.mon-rec-pending-check:checked'))
+                            .map(el => el.value);
+                        if (!selectedIds.length) {
+                            showToastModal('Marque pelo menos 1 pagamento pendente ou clique em "Criar novo lançamento".', true);
+                            return;
+                        }
+                        const dataPagamento = getById('mon-rec-baixa-data')?.value || today;
+                        const source = getPendingMonitorPaymentsSource();
+                        let okCount = 0;
+
+                        for (const pid of selectedIds) {
+                            const orig = source.find(x => String(x.id) === String(pid))
+                                || (state.pagamentosMonitores || []).find(x => String(x.id) === String(pid));
+                            if (!orig) continue;
+                            const payload = {
+                                data: orig.data,
+                                dataPagamento,
+                                eventoId: orig.eventoId || null,
+                                monitorId: orig.monitorId || null,
+                                nome: orig.nome,
+                                valorBase: Number(orig.valorBase) || Number(orig.pagamento) || 0,
+                                adicional: Number(orig.adicional) || 0,
+                                horasExtras: Number(orig.horasExtras) || 0,
+                                horasDiaria: orig.horasDiaria != null ? Number(orig.horasDiaria) : 11,
+                                pagamento: Number(orig.pagamento) || 0,
+                                statusPagamento: 'Executado',
+                                horaEntrada: orig.horaEntrada || null,
+                                horaSaida: orig.horaSaida || null,
+                                foiMotorista: Boolean(orig.foiMotorista),
+                                numEventos: orig.numEventos != null ? Number(orig.numEventos) : null,
+                                observacoes: orig.observacoes || null,
+                                tipo: orig.tipo === 'diverso' ? 'diverso' : 'diaria',
+                                descricao: orig.descricao || null,
+                                indicacoes: parseInt(orig.indicacoes) || 0,
+                                receiptUrl: receiptState.url || orig.receiptUrl || null,
+                                receiptAuthCode: receiptState.authCode || orig.receiptAuthCode || null
+                            };
+                            const ok = await window.api.atualizarPagamentoMonitor(pid, payload);
+                            if (ok) okCount++;
+                        }
+
+                        if (okCount === selectedIds.length) {
+                            showToastModal(`✅ ${okCount} pagamento${okCount > 1 ? 's' : ''} de monitor marcado${okCount > 1 ? 's' : ''} como Pago!`);
+                            getById('form-gasto-monitor')?.reset();
+                            window.resetReceiptModalState();
+                            hideModal('add-gasto-modal');
+                            await window.loadDataFromCloud();
+                        } else {
+                            showToastModal(`Atenção: ${okCount} de ${selectedIds.length} pagamentos atualizados.`, true);
+                            await window.loadDataFromCloud();
+                        }
+                        return;
+                    }
+
+                    // Modo "novo": cria novo PagamentoMonitor já marcado como Executado
+                    const valor = parseFloat(getById('mon-rec-valor')?.value);
+                    const dataEvento = getById('mon-rec-data')?.value || today;
+                    const dataPagamento = getById('mon-rec-data-pagamento')?.value || dataEvento;
+                    const tipo = getById('mon-rec-tipo')?.value === 'diverso' ? 'diverso' : 'diaria';
+                    const descricao = getById('mon-rec-descricao')?.value.trim() || '';
+                    const eventoId = getById('mon-rec-evento')?.value || null;
+
+                    if (isNaN(valor) || valor <= 0) {
+                        showToastModal('Informe um valor válido para o pagamento do monitor.', true);
+                        return;
+                    }
+
+                    const monitorObj = !isAvulso ? receiptState.monitors.find(m => String(m.id) === String(monitorId)) : null;
+                    const nomeFinal = isAvulso ? nomeAvulso : (monitorObj?.nome || 'Monitor');
+
+                    const novoDados = {
+                        data: dataEvento,
+                        dataPagamento,
+                        eventoId,
+                        monitorId: isAvulso ? null : monitorId,
+                        nome: nomeFinal,
+                        valorBase: valor,
+                        adicional: 0,
+                        horasExtras: 0,
+                        horasDiaria: 11,
+                        indicacoes: 0,
+                        pagamento: valor,
+                        statusPagamento: 'Executado',
+                        horaEntrada: null,
+                        horaSaida: null,
+                        foiMotorista: false,
+                        numEventos: null,
+                        tipo,
+                        descricao: tipo === 'diverso' ? (descricao || 'Pagamento diverso') : null,
+                        observacoes: descricao || null,
+                        receiptUrl: receiptState.url || null,
+                        receiptAuthCode: receiptState.authCode || null
+                    };
+
+                    const sucesso = await window.api.salvarPagamentoMonitor(novoDados);
+                    if (sucesso) {
+                        showToastModal('✅ Pagamento de monitor registrado como Pago!');
+                        getById('form-gasto-monitor')?.reset();
+                        window.resetReceiptModalState();
+                        hideModal('add-gasto-modal');
+                        await window.loadDataFromCloud();
+                    } else {
+                        showToastModal('Erro ao registrar pagamento do monitor.', true);
+                    }
+                } finally {
+                    if (submitBtn) {
+                        submitBtn.disabled = false;
+                        submitBtn.innerHTML = originalHtml;
+                    }
+                }
+            });
+
+            function prepararNovoGastoModal() {
+                const form = getById('form-gasto');
+                if (form) {
+                    form.reset();
+                    form.removeAttribute('data-mode');
+                    form.removeAttribute('data-id');
+                    const btnSubmit = form.querySelector('button[type="submit"]');
+                    if (btnSubmit) btnSubmit.innerHTML = '<i class="fa-solid fa-plus mr-2"></i> Adicionar Gasto';
+                }
+                const formMon = getById('form-gasto-monitor');
+                if (formMon) formMon.reset();
+                const dataInput = getById('gasto-data');
+                const today = new Date().toISOString().split('T')[0];
+                if (dataInput) dataInput.value = today;
+
+                const savedAcc = getSavedDefaultAccountId();
+                const contaSel = getById('gasto-conta');
+                if (contaSel && savedAcc && Array.from(contaSel.options).some(o => o.value === savedAcc)) {
+                    contaSel.value = savedAcc;
+                }
+
+                window.atualizarDeclaranteGasto();
+                window.atualizarDetalheGasto();
+                popularSelectEventoGasto(dataInput?.value, null);
+                window.resetReceiptModalState();
+                window.setReceiptTargetType('gasto', { hideSwitcher: false });
+            }
+
+            async function aplicarResultadoComprovanteIA(res) {
+                const d = res.data || {};
+                receiptState.lastParsedData = d;
+                receiptState.url = res.receiptUrl || receiptState.url || null;
+                receiptState.authCode = d.authCode || null;
+                receiptState.baseMerchant = d.merchantName || '';
+                receiptState.matchedPendingIds = Array.isArray(d.matchedPendingPaymentIds) ? d.matchedPendingPaymentIds : [];
+
+                if (Array.isArray(res.vehicles) && res.vehicles.length) {
+                    window.carregarVeiculosCombustivel(res.vehicles);
+                }
+                if (Array.isArray(res.pendingMonitorPayments)) {
+                    receiptState.pendingMonitorPayments = res.pendingMonitorPayments;
+                }
+                if (Array.isArray(res.monitors) && res.monitors.length) {
+                    await carregarMonitoresComprovante(res.monitors);
+                }
+
+                // 1. Data
+                if (d.date) {
+                    const dataEl = getById('gasto-data');
+                    if (dataEl) dataEl.value = d.date;
+                    popularSelectEventoGasto(d.date, getById('gasto-evento')?.value || null);
+                }
+
+                // 2. Valor
+                if (d.amount != null && Number(d.amount) > 0) {
+                    const valEl = getById('gasto-valor');
+                    if (valEl) valEl.value = Number(d.amount).toFixed(2);
+                }
+
+                // 3. Descrição inteligente
+                if (d.description) {
+                    const descEl = getById('gasto-descricao');
+                    if (descEl) descEl.value = d.description;
+                }
+
+                // 4. Categoria (com fallback para categoria de combustível se isFuel)
+                const catSel = getById('gasto-categoria');
+                if (catSel) {
+                    let chosenCat = d.category || '';
+                    if (!chosenCat && d.isFuel) {
+                        const opt = Array.from(catSel.options).find(o => normalizarTexto(o.value).includes('combust'));
+                        if (opt) chosenCat = opt.value;
+                    }
+                    if (chosenCat && Array.from(catSel.options).some(o => o.value === chosenCat)) {
+                        catSel.value = chosenCat;
+                    }
+                }
+
+                // 5. Detalhe (Diesel/Gasolina/Etanol ou Marmitex/Lanche/Outros) + bloco combustível
+                window.atualizarDetalheGasto(d.expenseDetail || '');
+
+                if (d.isFuel) {
+                    const fuelWrap = getById('gasto-fuel-extra-wrap');
+                    if (fuelWrap) fuelWrap.classList.remove('hidden');
+                    const litersEl = getById('gasto-fuel-liters');
+                    if (litersEl) {
+                        if (d.fuelLiters != null && Number(d.fuelLiters) > 0) {
+                            litersEl.value = Number(d.fuelLiters).toFixed(2);
+                            litersEl.classList.remove('border-amber-500', 'ring-2', 'ring-amber-300');
+                        } else {
+                            litersEl.value = '';
+                            litersEl.classList.add('border-amber-500', 'ring-2', 'ring-amber-300');
+                        }
+                    }
+                    if (d.vehicleHint) {
+                        const vehicleSel = getById('gasto-fuel-vehicle');
+                        if (vehicleSel) {
+                            const hintNorm = normalizarTexto(d.vehicleHint);
+                            const matchOpt = Array.from(vehicleSel.options).find(o =>
+                                o.value && (hintNorm.includes(normalizarTexto(o.value)) || normalizarTexto(o.textContent).includes(hintNorm))
+                            );
+                            if (matchOpt) vehicleSel.value = matchOpt.value;
+                        }
+                    }
+                }
+
+                // 6. Forma de pagamento
+                const pagSel = getById('gasto-pagamento');
+                if (pagSel && d.paymentMethod && Array.from(pagSel.options).some(o => o.value === d.paymentMethod)) {
+                    pagSel.value = d.paymentMethod;
+                }
+
+                // 7. Conta de saída (prioriza conta padrão do usuário se bater com o banco; senão sugestão da IA; senão conta padrão)
+                const contaSel = getById('gasto-conta');
+                if (contaSel) {
+                    const savedAccId = getSavedDefaultAccountId();
+                    const savedAccObj = (state.contas || []).find(c => String(c.id) === String(savedAccId));
+                    const sourceBankNorm = normalizarTexto(d.sourceBank || '');
+                    const savedMatchesBank = Boolean(
+                        savedAccObj && sourceBankNorm && (
+                            normalizarTexto(savedAccObj.banco).includes(sourceBankNorm) ||
+                            normalizarTexto(savedAccObj.nome).includes(sourceBankNorm)
+                        )
+                    );
+
+                    if (savedMatchesBank) {
+                        contaSel.value = savedAccId;
+                    } else if (d.suggestedAccountId && Array.from(contaSel.options).some(o => o.value === d.suggestedAccountId)) {
+                        contaSel.value = d.suggestedAccountId;
+                    } else if (savedAccId && Array.from(contaSel.options).some(o => o.value === savedAccId)) {
+                        contaSel.value = savedAccId;
+                    }
+                    window.atualizarDeclaranteGasto();
+                    // Se caiu em "Não Declarada", já pré-preenche quem declarou com o usuário logado
+                    const decWrap = getById('gasto-declarante-wrap');
+                    const decInput = getById('gasto-declarante');
+                    if (decWrap && !decWrap.classList.contains('hidden') && decInput && !decInput.value) {
+                        const u = getCurrentUserInfo();
+                        if (u.name) decInput.value = u.name;
+                    }
+                }
+
+                // 8. Pré-preenche também os campos do formulário de Monitor e alterna automaticamente se IA detectou monitor
+                const today = new Date().toISOString().split('T')[0];
+                const monDataEl = getById('mon-rec-data');
+                const monDataPagEl = getById('mon-rec-data-pagamento');
+                const monBaixaDataEl = getById('mon-rec-baixa-data');
+                const monValorEl = getById('mon-rec-valor');
+                const monDescEl = getById('mon-rec-descricao');
+                const monTipoEl = getById('mon-rec-tipo');
+                const monSel = getById('mon-rec-monitor');
+                const monAvulsoEl = getById('mon-rec-nome-avulso');
+
+                if (monDataEl) monDataEl.value = d.date || today;
+                if (monDataPagEl) monDataPagEl.value = d.date || today;
+                if (monBaixaDataEl) monBaixaDataEl.value = d.date || today;
+                if (monValorEl && d.amount != null && Number(d.amount) > 0) monValorEl.value = Number(d.amount).toFixed(2);
+                if (monDescEl && d.description) monDescEl.value = d.description;
+                if (monTipoEl && d.monitorPaymentType) monTipoEl.value = d.monitorPaymentType;
+
+                if (monSel) {
+                    if (d.matchedMonitorId && Array.from(monSel.options).some(o => o.value === d.matchedMonitorId)) {
+                        monSel.value = d.matchedMonitorId;
+                        if (monAvulsoEl) monAvulsoEl.value = '';
+                    } else if (d.targetType === 'monitor') {
+                        monSel.value = 'NAO_CADASTRADO';
+                        if (monAvulsoEl) monAvulsoEl.value = d.monitorName || d.merchantName || '';
+                    }
+                }
+
+                const isMonitorDetected = d.targetType === 'monitor';
+                receiptState.awaitingChoice = false;
+                getById('gasto-receipt-choose-box')?.classList.add('hidden');
+                await window.setReceiptTargetType(isMonitorDetected ? 'monitor' : 'gasto', { hideSwitcher: false });
+                if (isMonitorDetected) {
+                    renderPendentesMonitorComprovante(receiptState.matchedPendingIds);
+                    atualizarCardConfirmacaoMonitor();
+                }
+
+                // 9. Badges e avisos de conferência
+                const badgeEl = getById('gasto-receipt-ai-badge');
+                if (badgeEl) {
+                    const confMap = { alta: 'Confiança alta', media: 'Conferir campos', baixa: 'Conferir com atenção' };
+                    const modelShort = (res.model || 'Gemini 4').replace(/^gemini-/i, 'Gemini ');
+                    const tipoLabel = isMonitorDetected ? 'Monitores' : 'Gastos e Compras';
+                    badgeEl.textContent = `${modelShort} · ${tipoLabel} · ${confMap[d.confidence] || 'Lido por IA'}`;
+                    badgeEl.classList.remove('hidden');
+                }
+
+                const notesEl = getById('gasto-receipt-notes');
+                if (notesEl) {
+                    const avisos = [];
+                    if (d.isReceipt === false) {
+                        avisos.push('A imagem enviada não parece um comprovante financeiro. Confira os dados.');
+                    }
+                    if (d.litersMissing) {
+                        avisos.push('Abastecimento sem quantidade de litros no comprovante: digite os litros abaixo para detalhar automaticamente na descrição.');
+                    }
+                    if (d.notes && !avisos.some(a => normalizarTexto(a).includes('litro') && normalizarTexto(d.notes).includes('litro'))) {
+                        avisos.push(d.notes);
+                    }
+                    if (res.storageWarning) {
+                        avisos.push(res.storageWarning);
+                    }
+                    if (avisos.length) {
+                        notesEl.innerHTML = avisos.map(a => `<div><i class="fa-solid fa-circle-info mr-1.5"></i>${escapeHtml(a)}</div>`).join('');
+                        notesEl.classList.remove('hidden');
+                    } else {
+                        notesEl.classList.add('hidden');
+                    }
+                }
+
+                const dupEl = getById('gasto-receipt-duplicate');
+                if (dupEl) {
+                    if (res.duplicateWarning && res.duplicateWarning.existing) {
+                        const ex = res.duplicateWarning.existing;
+                        const isExact = res.duplicateWarning.level === 'exact';
+                        dupEl.className = isExact
+                            ? 'rounded-lg p-3 text-sm bg-red-50 border border-red-300 text-red-800'
+                            : 'rounded-lg p-3 text-sm bg-amber-50 border border-amber-300 text-amber-900';
+                        dupEl.innerHTML = `
+                            <div class="font-bold flex items-center gap-1.5">
+                                <i class="fa-solid fa-triangle-exclamation"></i>
+                                ${isExact ? 'Comprovante já lançado!' : 'Possível lançamento duplicado'}
+                            </div>
+                            <div class="mt-1">${escapeHtml(res.duplicateWarning.message)}</div>
+                            <div class="mt-1 text-xs opacity-90">
+                                Existente: <strong>${formatarData(ex.date)}</strong> — ${escapeHtml(ex.description || '')} (${formatarMoeda(ex.amount)})
+                            </div>`;
+                        dupEl.classList.remove('hidden');
+                    } else {
+                        dupEl.classList.add('hidden');
+                    }
+                }
+
+                renderReceiptPanel();
+
+                // Foca o campo ideal para conferência instantânea
+                setTimeout(() => {
+                    if (d.targetType === 'monitor') {
+                        getById('mon-rec-submit-btn')?.focus();
+                    } else if (d.litersMissing && getById('gasto-fuel-liters')) {
+                        getById('gasto-fuel-liters').focus();
+                    } else {
+                        getById('gasto-descricao')?.focus();
+                    }
+                }, 120);
+            }
+
+            async function analisarArquivoComprovante(file, hint = '', targetHint = '') {
+                if (!file) return;
+                if (receiptState.file !== file) {
+                    if (receiptState.localPreviewUrl) {
+                        try { URL.revokeObjectURL(receiptState.localPreviewUrl); } catch (_) { /* */ }
+                    }
+                    receiptState.file = file;
+                    receiptState.fileName = file.name || 'comprovante';
+                    receiptState.localPreviewUrl = URL.createObjectURL(file);
+                }
+                receiptState.awaitingChoice = false;
+                receiptState.analyzing = true;
+                getById('gasto-receipt-choose-box')?.classList.add('hidden');
+
+                const loadingText = getById('gasto-receipt-loading-text');
+                if (loadingText) {
+                    loadingText.textContent = targetHint === 'monitor'
+                        ? 'Gemini 4 lendo comprovante de Monitor (nome e valor)...'
+                        : 'Gemini 4 lendo comprovante e montando descrição inteligente...';
+                }
+
+                const hintEl = getById('gasto-receipt-hint');
+                const effectiveHint = (hint || hintEl?.value || '').trim();
+                if (hint && hintEl && !hintEl.value) hintEl.value = hint;
+
+                const notesEl = getById('gasto-receipt-notes');
+                if (notesEl) notesEl.classList.add('hidden');
+                const dupEl = getById('gasto-receipt-duplicate');
+                if (dupEl) dupEl.classList.add('hidden');
+                renderReceiptPanel();
+
+                try {
+                    const res = await window.api.analisarComprovanteIA(file, effectiveHint, targetHint);
+                    receiptState.analyzing = false;
+                    if (!res.ok) {
+                        renderReceiptPanel();
+                        await window.setReceiptTargetType(targetHint === 'monitor' ? 'monitor' : 'gasto', { hideSwitcher: false });
+                        showToastModal(res.error || 'Não foi possível ler o comprovante com IA.', true);
+                        return;
+                    }
+                    await aplicarResultadoComprovanteIA(res);
+                    showToastModal(
+                        res.data?.targetType === 'monitor'
+                            ? 'Confira nome e valor do monitor e clique em Confirmar.'
+                            : 'Comprovante lido! Confira a descrição e salve.'
+                    );
+                } catch (err) {
+                    receiptState.analyzing = false;
+                    renderReceiptPanel();
+                    await window.setReceiptTargetType(targetHint === 'monitor' ? 'monitor' : 'gasto', { hideSwitcher: false });
+                    showToastModal('Erro ao analisar o comprovante.', true);
+                }
+            }
+
+            // Botões da tela de escolha imediata (ao compartilhar / selecionar comprovante)
+            getById('choose-target-gasto-btn')?.addEventListener('click', () => {
+                if (receiptState.file) analisarArquivoComprovante(receiptState.file, '', 'gasto');
+            });
+            getById('choose-target-monitor-btn')?.addEventListener('click', () => {
+                if (receiptState.file) analisarArquivoComprovante(receiptState.file, '', 'monitor');
+            });
+
+            // Input do comprovante dentro do modal
+            getById('gasto-receipt-input')?.addEventListener('change', (e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                const isEditingGasto = getById('form-gasto')?.getAttribute('data-mode') === 'edit';
+                if (isEditingGasto) {
+                    analisarArquivoComprovante(file, '', 'gasto');
+                } else {
+                    abrirEscolhaDestinoComprovante(file);
+                }
+            });
+
+            // Reanalisar (mantendo o destino atual: Gastos e Compras ou Monitores)
+            getById('gasto-receipt-reanalyze-btn')?.addEventListener('click', () => {
+                if (receiptState.file) analisarArquivoComprovante(receiptState.file, '', receiptState.targetType || '');
+            });
+
+            // Remover anexo
+            getById('gasto-receipt-remove-btn')?.addEventListener('click', () => {
+                const wasChoosing = receiptState.awaitingChoice;
+                window.resetReceiptModalState();
+                if (wasChoosing) {
+                    window.setReceiptTargetType('gasto', { hideSwitcher: false });
+                }
+            });
+
+            // Botões de atalho "Ler Comprovante (IA)" no header e na aba Gastos
+            const quickReceiptInput = getById('receipt-quick-file-input');
+            const abrirFluxoComprovante = () => {
+                prepararNovoGastoModal();
+                showModal('add-gasto-modal');
+                if (quickReceiptInput) {
+                    quickReceiptInput.value = '';
+                    quickReceiptInput.click();
+                }
+            };
+            getById('header-ler-comprovante-btn')?.addEventListener('click', abrirFluxoComprovante);
+            getById('open-comprovante-ia-btn')?.addEventListener('click', abrirFluxoComprovante);
+            quickReceiptInput?.addEventListener('change', (e) => {
+                const file = e.target.files?.[0];
+                if (file) {
+                    abrirEscolhaDestinoComprovante(file);
+                }
+            });
+
+            // Consome comprovante compartilhado via PWA Share Target ("Compartilhar → Aero Festas")
+            let sharedReceiptChecked = false;
+            async function consumirComprovanteCompartilhado() {
+                if (sharedReceiptChecked) return;
+                sharedReceiptChecked = true;
+
+                const params = new URLSearchParams(window.location.search);
+                const hasSharedParam = params.get('sharedReceipt') === '1';
+                const hasOpenParam = params.get('openReceipt') === '1';
+                const queryHint = params.get('hint') || '';
+                const shareError = params.get('shareError') === '1';
+
+                let cachedFile = null;
+                let cachedHint = queryHint;
+
+                if ('caches' in window) {
+                    try {
+                        const cache = await caches.open(SHARED_RECEIPT_CACHE_NAME);
+                        const resp = await cache.match(SHARED_RECEIPT_KEY_PATH);
+                        if (resp) {
+                            const sharedAt = parseInt(resp.headers.get('X-Shared-At') || '0', 10);
+                            const isFresh = !sharedAt || (Date.now() - sharedAt < 15 * 60 * 1000);
+                            if (isFresh || hasSharedParam) {
+                                const blob = await resp.blob();
+                                const fileName = decodeURIComponent(resp.headers.get('X-File-Name') || 'comprovante.jpg');
+                                const hdrHint = decodeURIComponent(resp.headers.get('X-Shared-Hint') || '');
+                                if (hdrHint && !cachedHint) cachedHint = hdrHint;
+                                cachedFile = new File([blob], fileName, {
+                                    type: resp.headers.get('Content-Type') || blob.type || 'image/jpeg'
+                                });
+                            }
+                            await cache.delete(SHARED_RECEIPT_KEY_PATH);
+                        }
+                    } catch (err) {
+                        console.warn('[PWA Share] Erro ao resgatar comprovante da cache:', err);
+                    }
+                }
+
+                if (hasSharedParam || hasOpenParam || shareError) {
+                    try {
+                        const cleanUrl = window.location.pathname + window.location.hash;
+                        window.history.replaceState({}, document.title, cleanUrl);
+                    } catch (_) { /* */ }
+                }
+
+                if (shareError) {
+                    showToastModal('Não foi possível receber o arquivo compartilhado. Selecione o comprovante manualmente.', true);
+                }
+
+                if (cachedFile || hasOpenParam) {
+                    document.querySelector('.nav-link[data-target="gastos"]')?.click();
+                    prepararNovoGastoModal();
+                    showModal('add-gasto-modal');
+                    if (cachedFile) {
+                        abrirEscolhaDestinoComprovante(cachedFile, cachedHint);
+                    } else if (cachedHint) {
+                        const hintEl = getById('gasto-receipt-hint');
+                        if (hintEl) hintEl.value = cachedHint;
+                    }
+                }
+            }
 
             // Busca em tempo real na tabela de gastos
             getById('gastos-search')?.addEventListener('input', (e) => {
@@ -4623,7 +5812,9 @@
                         declaredBy: declaranteVisivel ? declarante : null,
                         expenseDetail: detalhes || null,
                         // Chave sempre presente neste form: sem seleção ao editar = desvincular explícito
-                        eventId: getById('gasto-evento')?.value || null
+                        eventId: getById('gasto-evento')?.value || null,
+                        receiptUrl: receiptState.url || null,
+                        receiptAuthCode: receiptState.authCode || null
                     };
 
                     let sucesso;
@@ -4634,8 +5825,10 @@
                     }
 
                     if (sucesso) {
+                        saveDefaultAccountId(contaId);
                         showToastModal(mode === 'edit' ? '✅ Gasto atualizado!' : '✅ Gasto registrado!');
                         formGasto.reset();
+                        window.resetReceiptModalState();
                         hideModal('add-gasto-modal');
                         await window.loadDataFromCloud();
                     } else {
@@ -4655,23 +5848,7 @@
 
             // Handler para abrir modal de novo gasto
             getById('open-gasto-modal-btn')?.addEventListener('click', () => {
-                const form = getById('form-gasto');
-                if (form) {
-                    form.reset();
-                    form.removeAttribute('data-mode');
-                    form.removeAttribute('data-id');
-                    const btnSubmit = form.querySelector('button[type="submit"]');
-                    if (btnSubmit) btnSubmit.innerHTML = '<i class="fa-solid fa-plus mr-2"></i> Adicionar Gasto';
-                }
-                // Define data padrão como hoje
-                const dataInput = getById('gasto-data');
-                if (dataInput) dataInput.value = new Date().toISOString().split('T')[0];
-
-                // Reseta os campos condicionais (declarante/detalhe) e o vínculo a evento
-                window.atualizarDeclaranteGasto();
-                window.atualizarDetalheGasto();
-                popularSelectEventoGasto(dataInput?.value, null);
-
+                prepararNovoGastoModal();
                 showModal('add-gasto-modal');
             });
 
@@ -4890,8 +6067,10 @@
                 }
             });
 
-            // INICIA TUDO
-            loadDataFromCloud();
+            // INICIA TUDO (e processa eventual comprovante compartilhado via PWA Share Target)
+            Promise.resolve(loadDataFromCloud()).finally(() => {
+                consumirComprovanteCompartilhado();
+            });
         });
     </script>
 
@@ -5481,11 +6660,17 @@
                     <p class="page-subtitle">Gestão financeira · Aero &amp; ABC Festas</p>
                 </div>
                 <div class="flex items-center gap-2">
+                    <button id="header-ler-comprovante-btn" class="gemini-btn py-2 px-3 text-sm"
+                        title="Enviar ou fotografar comprovante para leitura automática com Gemini 4">
+                        <i class="fa-solid fa-receipt"></i>
+                        <span class="hidden sm:inline">Ler Comprovante</span>
+                    </button>
                     <!-- Botão de Configurações (chave da API Gemini) -->
                     <button id="settings-btn" class="btn btn-ghost btn-icon" title="Configurações">
                         <i class="fas fa-cog"></i>
                     </button>
                 </div>
+                <input type="file" id="receipt-quick-file-input" accept="image/*,application/pdf" class="hidden">
             </header>
 
             <nav class="segmented finance-tabs" role="tablist" aria-label="Seções do financeiro">
@@ -5700,7 +6885,9 @@
                     <section class="surface p-6">
                         <div class="flex justify-between items-center mb-4">
                             <h2 class="text-2xl font-bold text-gray-800">Gastos Registrados no Mês</h2>
-                            <div class="flex items-center gap-2">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <button id="open-comprovante-ia-btn" class="gemini-btn px-4 py-2 rounded-md"><i
+                                        class="fa-solid fa-receipt mr-2"></i> Ler Comprovante (IA)</button>
                                 <button id="open-gasto-modal-btn" class="shiny-btn px-4 py-2 rounded-md"><i
                                         class="fa-solid fa-plus mr-2"></i> Lançar Novo Gasto</button>
                                 <button id="export-gastos-pdf-btn"
@@ -6057,27 +7244,128 @@
 
     <div id="add-gasto-modal" class="fixed inset-0 bg-black/50 flex items-center justify-center hidden z-50 p-4">
         <div class="modal-box glassmorphism p-8 rounded-lg shadow-xl w-full max-w-4xl m-4 max-h-[90vh] overflow-y-auto">
-            <div class="flex justify-between items-center mb-6">
-                <h2 class="text-2xl font-bold text-gray-900">Lançar Novo Gasto</h2>
+                <div class="flex justify-between items-center mb-4">
+                <div>
+                    <h2 id="add-gasto-modal-title" class="text-2xl font-bold text-gray-900">Lançar Novo Gasto</h2>
+                    <span id="gasto-receipt-ai-badge"
+                        class="hidden inline-flex items-center gap-1 mt-1 text-xs font-semibold px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-700"></span>
+                </div>
                 <button class="close-btn text-gray-500 hover:text-gray-800 text-2xl font-bold">&times;</button>
             </div>
+
+            <!-- Bloco de Leitura Inteligente de Comprovante (Gemini 4) -->
+            <div id="gasto-receipt-panel"
+                class="mb-5 rounded-xl border border-dashed border-indigo-300 bg-indigo-50/50 dark:bg-indigo-950/20 p-3.5 space-y-3">
+                <div class="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                    <label for="gasto-receipt-input"
+                        class="gemini-btn cursor-pointer px-3.5 py-2 text-sm inline-flex items-center justify-center gap-2 shrink-0">
+                        <i class="fa-solid fa-camera"></i>
+                        <span>Ler Comprovante (foto/PDF)</span>
+                    </label>
+                    <input type="file" id="gasto-receipt-input" accept="image/*,application/pdf" class="hidden">
+                    <input type="text" id="gasto-receipt-hint"
+                        placeholder="Obs. opcional p/ IA (ex.: 45L diesel Hilux, material serralheria)"
+                        class="form-input w-full text-sm">
+                    <button type="button" id="gasto-receipt-reanalyze-btn"
+                        class="hidden btn btn-ghost text-xs px-3 py-2 shrink-0" title="Reanalisar comprovante com a observação">
+                        <i class="fa-solid fa-rotate-right mr-1"></i> Reanalisar
+                    </button>
+                </div>
+
+                <div id="gasto-receipt-loading"
+                    class="hidden flex items-center gap-2.5 text-sm font-medium text-indigo-700 dark:text-indigo-300 py-1">
+                    <i class="fa-solid fa-spinner fa-spin"></i>
+                    <span id="gasto-receipt-loading-text">Gemini 4 lendo comprovante e montando descrição inteligente...</span>
+                </div>
+
+                <div id="gasto-receipt-preview-wrap"
+                    class="hidden flex items-center justify-between gap-3 rounded-lg bg-white/80 dark:bg-slate-900/60 border border-indigo-200/70 p-2.5">
+                    <div class="flex items-center gap-3 min-w-0">
+                        <img id="gasto-receipt-preview-img" src="" alt="Prévia do comprovante"
+                            class="hidden w-14 h-14 object-cover rounded-md border border-gray-200 shrink-0">
+                        <div id="gasto-receipt-preview-pdf"
+                            class="hidden w-14 h-14 rounded-md bg-red-100 text-red-700 flex items-center justify-center shrink-0">
+                            <i class="fa-solid fa-file-pdf text-2xl"></i>
+                        </div>
+                        <div class="min-w-0">
+                            <div id="gasto-receipt-filename" class="text-sm font-semibold text-gray-800 truncate"></div>
+                            <a id="gasto-receipt-open-link" href="#" target="_blank" rel="noopener noreferrer"
+                                class="text-xs text-indigo-600 hover:underline inline-flex items-center gap-1 mt-0.5">
+                                <i class="fa-solid fa-arrow-up-right-from-square"></i> Abrir comprovante
+                            </a>
+                        </div>
+                    </div>
+                    <button type="button" id="gasto-receipt-remove-btn"
+                        class="text-xs text-red-600 hover:text-red-800 font-medium px-2 py-1 shrink-0"
+                        title="Remover anexo">
+                        <i class="fa-solid fa-xmark mr-1"></i> Remover
+                    </button>
+                </div>
+
+                <div id="gasto-receipt-notes"
+                    class="hidden rounded-lg p-2.5 text-xs bg-blue-50 border border-blue-200 text-blue-800 space-y-1"></div>
+                <div id="gasto-receipt-duplicate" class="hidden"></div>
+            </div>
+
+            <!-- Passo imediato ao compartilhar: 2 botões grandes (Gastos e Compras vs Monitores) -->
+            <div id="gasto-receipt-choose-box" class="hidden my-2 space-y-3">
+                <p class="text-sm font-semibold text-gray-700 text-center">Para onde vai este comprovante?</p>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <button type="button" id="choose-target-gasto-btn"
+                        class="flex items-center gap-3.5 p-4 rounded-xl border-2 border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/80 hover:border-indigo-500 text-left transition-all active:scale-[0.98]">
+                        <div class="w-12 h-12 rounded-xl bg-indigo-600 text-white flex items-center justify-center text-xl shrink-0 shadow-sm">
+                            <i class="fa-solid fa-cart-shopping"></i>
+                        </div>
+                        <div class="min-w-0">
+                            <div class="text-base font-bold text-gray-900">Gastos e Compras</div>
+                            <div class="text-xs text-gray-600 mt-0.5">Combustível, material, alimentação, serviços</div>
+                        </div>
+                    </button>
+                    <button type="button" id="choose-target-monitor-btn"
+                        class="flex items-center gap-3.5 p-4 rounded-xl border-2 border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/80 hover:border-emerald-500 text-left transition-all active:scale-[0.98]">
+                        <div class="w-12 h-12 rounded-xl bg-emerald-600 text-white flex items-center justify-center text-xl shrink-0 shadow-sm">
+                            <i class="fa-solid fa-user-check"></i>
+                        </div>
+                        <div class="min-w-0">
+                            <div class="text-base font-bold text-gray-900">Monitores</div>
+                            <div class="text-xs text-gray-600 mt-0.5">Diária, baixa ou monitor avulso</div>
+                        </div>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Seletor de destino do lançamento: Gastos e Compras vs Monitores -->
+            <div id="gasto-target-switcher"
+                class="mb-5 p-1 rounded-xl bg-gray-100 dark:bg-slate-800/80 border border-gray-200 dark:border-slate-700 flex gap-1">
+                <button type="button" id="target-btn-gasto"
+                    class="flex-1 py-2.5 px-3 rounded-lg text-sm font-bold bg-indigo-600 text-white shadow-sm transition-all flex items-center justify-center gap-2">
+                    <i class="fa-solid fa-cart-shopping"></i>
+                    <span>Gastos e Compras</span>
+                </button>
+                <button type="button" id="target-btn-monitor"
+                    class="flex-1 py-2.5 px-3 rounded-lg text-sm font-semibold text-gray-600 hover:bg-white/70 transition-all flex items-center justify-center gap-2">
+                    <i class="fa-solid fa-user-check"></i>
+                    <span>Monitores</span>
+                </button>
+            </div>
+
             <form id="form-gasto" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-end">
+                <div class="md:col-span-2 lg:col-span-3">
+                    <label for="gasto-descricao" class="block text-sm font-medium text-gray-700">Descrição
+                        <span class="text-xs font-normal text-gray-400">(confira e ajuste se precisar)</span></label>
+                    <textarea id="gasto-descricao" rows="2" required
+                        placeholder="Ex.: Abastecimento Diesel S10 — 52,40 L (R$ 6,19/L) — Posto Shell · Hilux"
+                        class="form-input w-full mt-1 resize-y"></textarea>
+                </div>
                 <div><label for="gasto-data" class="block text-sm font-medium text-gray-700">Data</label><input
                         type="date" id="gasto-data" required class="form-input w-full mt-1"></div>
-                <div><label for="gasto-descricao"
-                        class="block text-sm font-medium text-gray-700">Descrição</label><input type="text"
-                        id="gasto-descricao" required class="form-input w-full mt-1"></div>
+                <div><label for="gasto-valor" class="block text-sm font-medium text-gray-700">Valor
+                        (R$)</label><input type="number" id="gasto-valor" step="0.01" inputmode="decimal" required
+                        class="form-input w-full mt-1"></div>
                 <div>
                     <label for="gasto-categoria" class="block text-sm font-medium text-gray-700">Categoria</label>
                     <select id="gasto-categoria" required class="form-input w-full mt-1">
                         <option value="">-- Selecione --</option>
-                    </select>
-                </div>
-                <div>
-                    <label for="gasto-evento" class="block text-sm font-medium text-gray-700">Vincular a evento
-                        <span class="text-gray-400 font-normal">(opcional)</span></label>
-                    <select id="gasto-evento" class="form-input w-full mt-1">
-                        <option value="">Sem vínculo</option>
                     </select>
                 </div>
                 <div><label for="gasto-conta" class="block text-sm font-medium text-gray-700">Conta de
@@ -6096,15 +7384,164 @@
                         <option>Boleto</option>
                         <option>Não declarado</option>
                     </select></div>
-                <div id="gasto-detalhe-wrap" class="hidden lg:col-span-3">
+                <div>
+                    <label for="gasto-evento" class="block text-sm font-medium text-gray-700">Vincular a evento
+                        <span class="text-gray-400 font-normal">(opcional)</span></label>
+                    <select id="gasto-evento" class="form-input w-full mt-1">
+                        <option value="">Sem vínculo</option>
+                    </select>
+                </div>
+                <div id="gasto-detalhe-wrap" class="hidden md:col-span-2 lg:col-span-3">
                     <span id="gasto-detalhe-label" class="block text-sm font-medium text-gray-700 mb-1">Detalhe</span>
                     <div id="gasto-detalhe-opcoes" class="flex flex-wrap gap-4"></div>
                 </div>
-                <div><label for="gasto-valor" class="block text-sm font-medium text-gray-700">Valor
-                        (R$)</label><input type="number" id="gasto-valor" step="0.01" required
-                        class="form-input w-full mt-1"></div>
-                <button type="submit" class="shiny-btn py-2 rounded-md lg:col-span-3"><i
+                <div id="gasto-fuel-extra-wrap"
+                    class="hidden md:col-span-2 lg:col-span-3 grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200/80 p-3">
+                    <div>
+                        <label for="gasto-fuel-liters" class="block text-xs font-semibold text-amber-900 dark:text-amber-200">
+                            <i class="fa-solid fa-gas-pump mr-1"></i> Quantidade de Litros (L) — completa a descrição
+                        </label>
+                        <input type="number" id="gasto-fuel-liters" step="0.01" min="0" inputmode="decimal"
+                            placeholder="Ex.: 52,40" class="form-input w-full mt-1">
+                    </div>
+                    <div>
+                        <label for="gasto-fuel-vehicle" class="block text-xs font-semibold text-amber-900 dark:text-amber-200">
+                            <i class="fa-solid fa-truck mr-1"></i> Veículo da frota (opcional)
+                        </label>
+                        <select id="gasto-fuel-vehicle" class="form-input w-full mt-1">
+                            <option value="">Veículo (opcional)</option>
+                        </select>
+                    </div>
+                </div>
+                <button type="submit" class="shiny-btn py-2.5 rounded-md md:col-span-2 lg:col-span-3 font-semibold"><i
                         class="fa-solid fa-plus mr-2"></i> Adicionar Gasto</button>
+            </form>
+
+            <!-- Formulário de Pagamento de Monitor (confirmação rápida: Nome + Valor + Confirmar) -->
+            <form id="form-gasto-monitor" class="hidden space-y-4">
+                <!-- Card principal de confirmação rápida (Nome + Valor) -->
+                <div class="rounded-xl border border-emerald-200 bg-emerald-50/50 dark:bg-emerald-950/20 p-4 space-y-3">
+                    <div class="flex items-center justify-between gap-2 flex-wrap">
+                        <span class="text-xs font-bold uppercase tracking-wide text-emerald-800 dark:text-emerald-300">
+                            <i class="fa-solid fa-user-check mr-1"></i> Conferência rápida
+                        </span>
+                        <div class="flex items-center gap-2">
+                            <span id="mon-rec-quick-status-tag"
+                                class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800"></span>
+                            <span class="text-xs text-gray-500">Data: <strong id="mon-rec-quick-data">Hoje</strong></span>
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div class="sm:col-span-2">
+                            <label for="mon-rec-quick-nome" class="block text-xs font-semibold text-gray-600">Nome do Monitor</label>
+                            <input type="text" id="mon-rec-quick-nome" placeholder="Nome de quem recebeu"
+                                class="form-input w-full mt-1 text-base font-bold">
+                        </div>
+                        <div>
+                            <label for="mon-rec-quick-valor" class="block text-xs font-semibold text-gray-600">Valor Pago (R$)</label>
+                            <input type="number" id="mon-rec-quick-valor" step="0.01" inputmode="decimal"
+                                class="form-input w-full mt-1 text-base font-bold text-emerald-700">
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Pendentes encontrados para este monitor (dar baixa sem duplicar!) -->
+                <div id="mon-rec-pending-section"
+                    class="hidden rounded-xl border border-indigo-200 bg-indigo-50/50 dark:bg-indigo-950/20 p-3.5 space-y-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="text-sm font-bold text-indigo-900 dark:text-indigo-200 flex items-center gap-2">
+                            <i class="fa-solid fa-clock"></i>
+                            <span>Pagamentos pendentes encontrados</span>
+                            <span id="mon-rec-pending-count"
+                                class="text-xs px-2 py-0.5 rounded-full bg-indigo-200/80 text-indigo-900"></span>
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                            <button type="button" id="mon-rec-mode-baixa-btn"
+                                class="px-3 py-1.5 rounded-md text-xs font-bold bg-indigo-600 text-white shadow-sm">
+                                Dar baixa em pendente(s)
+                            </button>
+                            <button type="button" id="mon-rec-mode-novo-btn"
+                                class="px-3 py-1.5 rounded-md text-xs font-semibold bg-white/80 text-gray-700 border border-gray-300">
+                                Criar novo lançamento
+                            </button>
+                        </div>
+                    </div>
+
+                    <div id="mon-rec-baixa-box" class="space-y-3">
+                        <div id="mon-rec-pending-list" class="space-y-2 max-h-52 overflow-y-auto"></div>
+                        <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pt-1">
+                            <div id="mon-rec-baixa-resumo" class="text-sm text-gray-700"></div>
+                            <div class="w-full sm:w-48">
+                                <label for="mon-rec-baixa-data" class="block text-xs font-medium text-gray-600">Data do pagamento</label>
+                                <input type="date" id="mon-rec-baixa-data" class="form-input w-full mt-1 text-sm">
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Botão principal de confirmação em 1 toque -->
+                <button type="submit" id="mon-rec-submit-btn"
+                    class="shiny-btn py-3 rounded-lg w-full text-base font-bold">
+                    <i class="fa-solid fa-check mr-2"></i> Confirmar Pagamento
+                </button>
+
+                <!-- Detalhes opcionais recolhidos para manter a tela limpa no celular -->
+                <details id="mon-rec-details-wrap" class="rounded-xl border border-gray-200 dark:border-slate-700 p-3">
+                    <summary class="cursor-pointer text-xs font-semibold text-gray-600 select-none flex items-center gap-1.5">
+                        <i class="fa-solid fa-sliders"></i> Mais opções (vincular cadastro, evento, tipo ou observação)
+                    </summary>
+                    <div class="mt-3 space-y-4">
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div>
+                                <label for="mon-rec-monitor" class="block text-sm font-medium text-gray-700">Cadastro do Monitor</label>
+                                <select id="mon-rec-monitor" class="form-input w-full mt-1">
+                                    <option value="">-- Selecione o monitor --</option>
+                                </select>
+                            </div>
+                            <div id="mon-rec-avulso-wrap" class="hidden">
+                                <label for="mon-rec-nome-avulso" class="block text-sm font-medium text-gray-700">Nome do monitor avulso</label>
+                                <input type="text" id="mon-rec-nome-avulso" placeholder="Ex.: João Silva"
+                                    class="form-input w-full mt-1">
+                            </div>
+                        </div>
+
+                        <div id="mon-rec-novo-box" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-end">
+                            <div class="md:col-span-2 lg:col-span-3">
+                                <label for="mon-rec-descricao" class="block text-sm font-medium text-gray-700">Descrição / Observação</label>
+                                <textarea id="mon-rec-descricao" rows="2"
+                                    placeholder="Ex.: Diária monitor — João Silva"
+                                    class="form-input w-full mt-1 resize-y"></textarea>
+                            </div>
+                            <div>
+                                <label for="mon-rec-tipo" class="block text-sm font-medium text-gray-700">Tipo</label>
+                                <select id="mon-rec-tipo" class="form-input w-full mt-1">
+                                    <option value="diaria">Diária de Evento</option>
+                                    <option value="diverso">Diverso (bônus, adiantamento, etc.)</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label for="mon-rec-valor" class="block text-sm font-medium text-gray-700">Valor Pago (R$)</label>
+                                <input type="number" id="mon-rec-valor" step="0.01" inputmode="decimal"
+                                    class="form-input w-full mt-1">
+                            </div>
+                            <div>
+                                <label for="mon-rec-data" class="block text-sm font-medium text-gray-700">Data do Evento / Ref.</label>
+                                <input type="date" id="mon-rec-data" class="form-input w-full mt-1">
+                            </div>
+                            <div>
+                                <label for="mon-rec-data-pagamento" class="block text-sm font-medium text-gray-700">Data do Pagamento</label>
+                                <input type="date" id="mon-rec-data-pagamento" class="form-input w-full mt-1">
+                            </div>
+                            <div class="md:col-span-2">
+                                <label for="mon-rec-evento" class="block text-sm font-medium text-gray-700">Vincular a evento
+                                    <span class="text-gray-400 font-normal">(opcional)</span></label>
+                                <select id="mon-rec-evento" class="form-input w-full mt-1">
+                                    <option value="">Sem vínculo</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+                </details>
             </form>
         </div>
     </div>
@@ -7469,38 +8906,19 @@
         document.getElementById('gemini-chat-close-btn').addEventListener('click', () => hideIAModal(geminiChatModal));
 
         async function callGeminiAPI(input, generationConfig = null) {
-            const apiKey = getApiKey();
-            if (!apiKey) {
-                showIAToast("Por favor, configure sua chave de API do Gemini.");
-                document.getElementById('api-key-input').value = '';
-                openIAModal(apiKeyModal);
-                return null;
-            }
-
-            const API_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-preview:generateContent?key=${apiKey}`;
-
-            let payload = {
-                contents: typeof input === 'string' ? [{ parts: [{ text: input }] }] : input
-            };
-
+            const payload = typeof input === 'string'
+                ? { prompt: input }
+                : { contents: input };
             if (generationConfig) payload.generationConfig = generationConfig;
 
             try {
-                const response = await fetch(API_URL, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload)
-                });
-
-                if (!response.ok) {
-                    const errorData = await response.json();
-                    throw new Error(errorData.error?.message || "Erro na chamada da API");
+                const res = await window.api.gerarIA(payload);
+                if (!res.ok || !res.text) {
+                    throw new Error(res.error || "Erro na chamada da IA");
                 }
-
-                const result = await response.json();
-                return result.candidates?.[0]?.content?.parts?.[0]?.text;
+                return res.text;
             } catch (error) {
-                console.error("Gemini Error:", error);
+                console.error("Gemini Error (backend):", error);
                 showIAToast("Erro ao falar com a IA: " + error.message);
                 return null;
             }
@@ -7532,15 +8950,6 @@
         }
 
         async function openChat(contextType) {
-            // First, check for API key to avoid modal overlap
-            const apiKey = getApiKey();
-            if (!apiKey) {
-                showIAToast("Por favor, configure sua chave de API do Gemini.");
-                document.getElementById('api-key-input').value = '';
-                openIAModal(apiKeyModal);
-                return; // Stop here
-            }
-
             let titleText = '✨ Inteligência Aero';
             let initialPrompt = '';
 

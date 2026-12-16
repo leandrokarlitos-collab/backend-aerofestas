@@ -5458,16 +5458,6 @@
             })();
 
             const callGeminiAPI = async (prompt, buttonElement = null) => {
-                const apiKey = getApiKey();
-
-                if (!apiKey) {
-                    showToast("Chave da API do Gemini não configurada.", true);
-                    showApiKeyModal();
-                    return null;
-                }
-
-                const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
-
                 let originalButtonContent = '';
                 if (buttonElement) {
                     originalButtonContent = buttonElement.innerHTML;
@@ -5475,61 +5465,18 @@
                     buttonElement.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
                 }
 
-                const payload = {
-                    contents: [{ parts: [{ text: prompt }] }],
-                    // Adicionando systemInstruction para guiar o modelo
-                    systemInstruction: {
-                        parts: [{ text: "Você é um assistente prestativo. Sua tarefa é gerar textos para um sistema de gerenciamento de eventos, como mensagens de confirmação e contratos. Seja profissional e siga o formato solicitado." }]
-                    },
-                };
-
                 try {
-                    // Implementando retry com backoff exponencial
-                    let response;
-                    let retries = 0;
-                    const maxRetries = 3;
-                    let delay = 1000; // 1 segundo
+                    const res = await api.gerarIA({
+                        prompt,
+                        systemInstruction: "Você é um assistente prestativo. Sua tarefa é gerar textos para um sistema de gerenciamento de eventos, como mensagens de confirmação e contratos. Seja profissional e siga o formato solicitado.",
+                    });
 
-                    while (retries < maxRetries) {
-                        response = await fetch(apiUrl, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify(payload),
-                        });
-
-                        if (response.ok) {
-                            break; // Sucesso, sair do loop
-                        }
-
-                        // Tratar erros 429 (Too Many Requests) ou 5xx (Server Errors)
-                        if (response.status === 429 || response.status >= 500) {
-                            retries++;
-                            if (retries >= maxRetries) {
-                                throw new Error(`Muitas tentativas. A API pode estar sobrecarregada. (Erro: ${response.status})`);
-                            }
-                            await new Promise(resolve => setTimeout(resolve, delay));
-                            delay *= 2; // Backoff exponencial
-                        } else {
-                            // Outros erros (ex: 400, 401) não devem ser retentados
-                            const errorResult = await response.json();
-                            console.error("Erro da API Gemini:", errorResult);
-                            const errorMessage = errorResult.error?.message.includes("API key not valid")
-                                ? "Sua chave da API é inválida. Verifique nas configurações."
-                                : `Erro da API: ${errorResult.error?.message || response.statusText}`;
-                            throw new Error(errorMessage);
-                        }
+                    if (!res.ok || !res.text) {
+                        throw new Error(res.error || 'Falha ao gerar conteúdo com a IA.');
                     }
-
-                    const result = await response.json();
-                    const candidate = result.candidates?.[0];
-                    if (candidate && candidate.content?.parts?.[0]?.text) {
-                        return candidate.content.parts[0].text;
-                    } else {
-                        const feedback = result.promptFeedback ? `Conteúdo bloqueado: ${result.promptFeedback.blockReason}` : 'Resposta da API inválida ou vazia.';
-                        throw new Error(feedback);
-                    }
+                    return res.text;
                 } catch (error) {
-                    console.error("Falha no callGeminiAPI:", error);
+                    console.error("Falha no callGeminiAPI (backend):", error);
                     showToast(error.message || 'Falha ao gerar conteúdo.', true);
                     return null;
                 } finally {
