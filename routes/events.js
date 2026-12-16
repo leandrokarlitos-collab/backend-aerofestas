@@ -125,9 +125,16 @@ publicRouter.get('/toys', async (req, res, next) => {
 // endDate é opcional — sem ele, checa apenas o dia de `date` (comportamento anterior).
 publicRouter.get('/availability', async (req, res, next) => {
     try {
-        const { date, endDate, startTime, endTime, timeSlots, excludeId } = req.query;
+        const { date, endDate, startTime, endTime, timeSlots, excludeId, extraItems } = req.query;
+        let parsedExtraItems;
+        if (typeof extraItems === 'string' && extraItems.trim()) {
+            try {
+                const raw = JSON.parse(extraItems);
+                if (Array.isArray(raw)) parsedExtraItems = raw;
+            } catch (_) { /* ignora JSON inválido na query pública */ }
+        }
         const result = await EventService.checkAvailability({
-            date, endDate, startTime, endTime, timeSlots, excludeEventId: excludeId
+            date, endDate, startTime, endTime, timeSlots, excludeEventId: excludeId, extraItems: parsedExtraItems
         });
         res.json(result);
     } catch (err) { next(err); }

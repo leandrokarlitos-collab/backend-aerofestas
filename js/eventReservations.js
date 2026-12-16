@@ -215,6 +215,36 @@
         return valid.map(s => `${s.startTime || '—'} às ${s.endTime || '—'}`).join(' · ');
     }
 
+    function toMinutesHHMM(hhmm) {
+        if (!TIME_HHMM_RE.test(String(hhmm || '').trim())) return null;
+        const [h, m] = String(hhmm).trim().split(':').map(Number);
+        return h * 60 + m;
+    }
+
+    function computeSlotsDurationMinutes(slotsOrEvent) {
+        const slots = Array.isArray(slotsOrEvent)
+            ? slotsOrEvent
+            : getEffectiveTimeSlots(slotsOrEvent).slots;
+        let total = 0;
+        for (const s of (slots || [])) {
+            const st = toMinutesHHMM(s && s.startTime);
+            const et = toMinutesHHMM(s && s.endTime);
+            if (st !== null && et !== null && et > st) {
+                total += et - st;
+            }
+        }
+        return total;
+    }
+
+    function formatDurationPT(minutes) {
+        const m = Math.max(0, Math.round(Number(minutes) || 0));
+        const h = Math.floor(m / 60);
+        const min = m % 60;
+        if (h === 0) return `${min}min`;
+        if (min === 0) return `${h}h`;
+        return `${h}h${String(min).padStart(2, '0')}`;
+    }
+
     function days(start, end) {
         const out = [];
         const d = new Date(start + 'T00:00:00Z');
@@ -441,6 +471,7 @@
         intervals, localIntervals, routeCargo, routeInterval, routeSpanOn,
         validate, travelOn, reserved, conflict, overlap, days,
         parseTimeSlots, normalizeTimeSlots, getEffectiveTimeSlots, formatTimeSlots,
-        isContinuousTimeSlotsValue, isContinuousMultiDay
+        isContinuousTimeSlotsValue, isContinuousMultiDay,
+        computeSlotsDurationMinutes, formatDurationPT
     };
 });

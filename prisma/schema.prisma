@@ -159,9 +159,10 @@ model Event {
   items EventItem[]
 
   // Horários
-  startTime String?
-  endTime   String?
-  timeSlots String? // JSON: [{"startTime":"08:00","endTime":"11:00"},{"startTime":"14:00","endTime":"17:00"}] — horários escalonados (null = contínuo)
+  startTime       String?
+  endTime         String?
+  timeSlots       String? // JSON: [{"startTime":"08:00","endTime":"11:00"},{"startTime":"14:00","endTime":"17:00"}] — horários escalonados (null = contínuo)
+  contractedHours Float? // Duração contratada em horas (ex.: 4) quando o cliente define o horário no link
 
   // Dados do Cliente PF
   clientType        String?

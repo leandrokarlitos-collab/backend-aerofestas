@@ -2775,6 +2775,30 @@
                                     <i class="fas fa-plus-circle"></i> Adicionar outro horário (escalonado)
                                 </button>
                             </div>
+                            <label id="event-time-tbd-wrap" class="flex items-center gap-2 mb-2 cursor-pointer select-none">
+                                <input type="checkbox" id="event-time-tbd" class="w-4 h-4 accent-indigo-600">
+                                <span class="text-xs font-medium text-gray-700">Horário a definir pelo cliente (por duração contratada)</span>
+                            </label>
+                            <div id="event-contracted-hours-wrap" class="hidden mb-2 p-2.5 rounded-md bg-amber-50 border border-amber-200">
+                                <label for="event-contracted-hours" class="block text-xs font-semibold text-amber-900 mb-1">Duração contratada (horas) <span class="text-red-500">*</span></label>
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <input type="number" id="event-contracted-hours" min="0.5" max="24" step="0.5" placeholder="Ex: 4"
+                                        class="form-input w-24 px-2.5 py-1.5 rounded-md text-sm bg-white">
+                                    <div class="flex flex-wrap gap-1">
+                                        <button type="button" data-hours="2" class="event-hours-chip px-2 py-1 rounded-full bg-white border border-amber-300 text-amber-800 text-xs font-semibold hover:bg-amber-100">2h</button>
+                                        <button type="button" data-hours="3" class="event-hours-chip px-2 py-1 rounded-full bg-white border border-amber-300 text-amber-800 text-xs font-semibold hover:bg-amber-100">3h</button>
+                                        <button type="button" data-hours="4" class="event-hours-chip px-2 py-1 rounded-full bg-white border border-amber-300 text-amber-800 text-xs font-semibold hover:bg-amber-100">4h</button>
+                                        <button type="button" data-hours="5" class="event-hours-chip px-2 py-1 rounded-full bg-white border border-amber-300 text-amber-800 text-xs font-semibold hover:bg-amber-100">5h</button>
+                                        <button type="button" data-hours="6" class="event-hours-chip px-2 py-1 rounded-full bg-white border border-amber-300 text-amber-800 text-xs font-semibold hover:bg-amber-100">6h</button>
+                                        <button type="button" data-hours="8" class="event-hours-chip px-2 py-1 rounded-full bg-white border border-amber-300 text-amber-800 text-xs font-semibold hover:bg-amber-100">8h</button>
+                                    </div>
+                                </div>
+                                <p class="text-[11px] text-amber-800 mt-1.5">O cliente definirá o horário no link respeitando este limite e a disponibilidade da agenda.</p>
+                            </div>
+                            <div id="event-contracted-hours-badge" class="hidden mb-2 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                                <span><i class="fas fa-hourglass-half mr-1 text-amber-600"></i>Duração contratada original: <strong id="event-contracted-hours-badge-val">4h</strong></span>
+                                <button type="button" id="event-clear-contracted-hours-btn" class="text-[11px] font-semibold text-amber-700 hover:text-red-600 underline">Remover limite</button>
+                            </div>
                             <div id="event-time-mode-wrap" class="hidden mb-2 p-2.5 rounded-md bg-indigo-50/70 border border-indigo-200">
                                 <span class="block text-xs font-semibold text-indigo-900 mb-1.5">Tipo de horário (vários dias)</span>
                                 <div class="grid grid-cols-2 gap-2">
@@ -2792,7 +2816,7 @@
                                     </label>
                                 </div>
                             </div>
-                            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div id="event-time-inputs-wrap" class="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 <div>
                                     <label id="event-start-time-label" for="event-start-time"
                                         class="block text-xs font-medium text-gray-600 mb-1">Início</label>
@@ -3311,6 +3335,26 @@
                             <i class="fas fa-plus-circle"></i> Adicionar outro horário (escalonado)
                         </button>
                     </div>
+                    <label class="flex items-center gap-2 mb-2 cursor-pointer select-none">
+                        <input type="checkbox" id="link-time-tbd" class="w-4 h-4 accent-amber-500">
+                        <span class="text-xs font-medium text-gray-700">Horário a definir pelo cliente (por duração contratada)</span>
+                    </label>
+                    <div id="link-contracted-hours-wrap" class="hidden mb-2 p-2.5 rounded-lg bg-amber-50 border border-amber-200">
+                        <label for="link-contracted-hours" class="block text-xs font-semibold text-amber-900 mb-1">Duração contratada (horas) <span class="text-red-500">*</span></label>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <input type="number" id="link-contracted-hours" min="0.5" max="24" step="0.5" placeholder="Ex: 4"
+                                class="form-input w-24 px-2.5 py-1.5 rounded-md text-sm bg-white">
+                            <div class="flex flex-wrap gap-1">
+                                <button type="button" data-hours="2" class="link-hours-chip px-2 py-1 rounded-full bg-white border border-amber-300 text-amber-800 text-xs font-semibold hover:bg-amber-100">2h</button>
+                                <button type="button" data-hours="3" class="link-hours-chip px-2 py-1 rounded-full bg-white border border-amber-300 text-amber-800 text-xs font-semibold hover:bg-amber-100">3h</button>
+                                <button type="button" data-hours="4" class="link-hours-chip px-2 py-1 rounded-full bg-white border border-amber-300 text-amber-800 text-xs font-semibold hover:bg-amber-100">4h</button>
+                                <button type="button" data-hours="5" class="link-hours-chip px-2 py-1 rounded-full bg-white border border-amber-300 text-amber-800 text-xs font-semibold hover:bg-amber-100">5h</button>
+                                <button type="button" data-hours="6" class="link-hours-chip px-2 py-1 rounded-full bg-white border border-amber-300 text-amber-800 text-xs font-semibold hover:bg-amber-100">6h</button>
+                                <button type="button" data-hours="8" class="link-hours-chip px-2 py-1 rounded-full bg-white border border-amber-300 text-amber-800 text-xs font-semibold hover:bg-amber-100">8h</button>
+                            </div>
+                        </div>
+                        <p class="text-[11px] text-amber-800 mt-1.5">O cliente escolherá o horário no link. Se exceder esse período ou escolher um horário indisponível na agenda, verá o aviso na hora.</p>
+                    </div>
                     <div id="link-time-mode-wrap" class="hidden mb-2 p-2.5 rounded-lg bg-amber-50/70 border border-amber-200">
                         <span class="block text-xs font-semibold text-amber-900 mb-1.5">Tipo de horário (vários dias)</span>
                         <div class="grid grid-cols-2 gap-2">
@@ -3328,7 +3372,7 @@
                             </label>
                         </div>
                     </div>
-                    <div class="grid grid-cols-2 gap-3">
+                    <div id="link-time-inputs-wrap" class="grid grid-cols-2 gap-3">
                         <div>
                             <label id="link-start-time-label" for="link-cadastro-start-time" class="block text-xs font-medium text-gray-600 mb-1">Início</label>
                             <input type="time" id="link-cadastro-start-time" class="form-input w-full px-3 py-2 rounded-md">
@@ -4945,13 +4989,22 @@
                     }
                 }
                 if (step === 2) {
-                    const parsedTimes = mainTimeSlotsCtrl.read(true, {
-                        allowContinuous: isMainMultiDayActive(),
-                        continuous: isMainContinuousTime()
-                    });
-                    if (parsedTimes.error) {
-                        showToast(parsedTimes.error, true);
-                        return false;
+                    if (isMainTimeTbd()) {
+                        const ch = parseContractedHoursInput('event-contracted-hours');
+                        if (ch.error) {
+                            showToast(ch.error, true);
+                            document.getElementById('event-contracted-hours')?.focus();
+                            return false;
+                        }
+                    } else {
+                        const parsedTimes = mainTimeSlotsCtrl.read(true, {
+                            allowContinuous: isMainMultiDayActive(),
+                            continuous: isMainContinuousTime()
+                        });
+                        if (parsedTimes.error) {
+                            showToast(parsedTimes.error, true);
+                            return false;
+                        }
                     }
                     const companyId = document.getElementById('your-company-select').value;
                     if (!companyId) {
@@ -5734,8 +5787,20 @@
                 hintId: 'link-staggered-hint'
             });
 
+            function parseContractedHoursInput(inputId) {
+                const raw = (document.getElementById(inputId)?.value || '').trim();
+                if (!raw) return { value: null, error: 'Informe a duração contratada em horas (ex.: 4).' };
+                const n = parseFloat(raw.replace(',', '.'));
+                if (!Number.isFinite(n) || n < 0.5 || n > 24) {
+                    return { value: null, error: 'Duração contratada inválida (informe entre 0,5 e 24 horas).' };
+                }
+                return { value: Math.round(n * 100) / 100, error: null };
+            }
+            function isMainTimeTbd() {
+                return !dayEditContext && !!document.getElementById('event-time-tbd')?.checked;
+            }
             function isMainMultiDayActive() {
-                if (dayEditContext) return false;
+                if (dayEditContext || isMainTimeTbd()) return false;
                 const s = document.getElementById('event-date-visible')?.value || document.getElementById('event-date')?.value || '';
                 const e = document.getElementById('event-end-date')?.value || '';
                 if (!s || !e || e <= s) return false;
@@ -5752,6 +5817,14 @@
                 return !!document.getElementById('event-fixed-package-price')?.checked;
             }
             function syncMainTimeModeUI() {
+                const tbdWrap = document.getElementById('event-time-tbd-wrap');
+                const tbdCb = document.getElementById('event-time-tbd');
+                const hoursWrap = document.getElementById('event-contracted-hours-wrap');
+                const hoursBadge = document.getElementById('event-contracted-hours-badge');
+                const hoursBadgeVal = document.getElementById('event-contracted-hours-badge-val');
+                const inputsWrap = document.getElementById('event-time-inputs-wrap');
+                const startInput = document.getElementById('event-start-time');
+                const endInput = document.getElementById('event-end-time');
                 const wrap = document.getElementById('event-time-mode-wrap');
                 const addBtn = document.getElementById('add-event-time-slot-btn');
                 const extraWrap = document.getElementById('event-extra-time-slots');
@@ -5759,6 +5832,37 @@
                 const stagHint = document.getElementById('event-staggered-hint');
                 const startLbl = document.getElementById('event-start-time-label');
                 const endLbl = document.getElementById('event-end-time-label');
+
+                if (tbdWrap) tbdWrap.classList.toggle('hidden', !!dayEditContext);
+                const isTbd = isMainTimeTbd();
+                if (hoursWrap) hoursWrap.classList.toggle('hidden', !isTbd);
+                if (inputsWrap) inputsWrap.classList.toggle('hidden', isTbd);
+                if (startInput) startInput.required = !isTbd;
+                if (endInput) endInput.required = !isTbd;
+
+                if (isTbd) {
+                    if (tbdCb && tbdCb.checked) {
+                        if (startInput) startInput.value = '';
+                        if (endInput) endInput.value = '';
+                        if (extraWrap) extraWrap.innerHTML = '';
+                        const hoursEl = document.getElementById('event-contracted-hours');
+                        if (hoursEl && !hoursEl.value.trim()) hoursEl.value = '4';
+                    }
+                    if (wrap) wrap.classList.add('hidden');
+                    if (addBtn) addBtn.classList.add('hidden');
+                    if (contHint) contHint.classList.add('hidden');
+                    if (stagHint) stagHint.classList.add('hidden');
+                    if (hoursBadge) hoursBadge.classList.add('hidden');
+                    return;
+                }
+
+                const savedLimit = parseFloat(document.getElementById('event-contracted-hours')?.dataset?.preservedHours || '');
+                if (hoursBadge && hoursBadgeVal) {
+                    const showBadge = !dayEditContext && Number.isFinite(savedLimit) && savedLimit > 0;
+                    hoursBadge.classList.toggle('hidden', !showBadge);
+                    if (showBadge) hoursBadgeVal.textContent = EventReservations.formatDurationPT(Math.round(savedLimit * 60));
+                }
+
                 const isMulti = isMainMultiDayActive();
                 if (wrap) wrap.classList.toggle('hidden', !isMulti);
                 if (!isMulti) {
@@ -6868,6 +6972,12 @@
                             ? `<span class="ml-1 px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-700 text-[10px] font-bold uppercase tracking-wide" title="Horário customizado apenas para este dia"><i class="fas fa-clock"></i> custom</span>`
                             : '';
                         const hasTime = dayHasTime;
+                        const contractedHoursBadge = Number(event.contractedHours) > 0
+                            ? `<span class="ml-1 px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-bold" title="Período contratado">${EventReservations.formatDurationPT(Math.round(Number(event.contractedHours) * 60))} contratadas</span>`
+                            : '';
+                        const openTimeLineHtml = (!hasTime && Number(event.contractedHours) > 0 && event.eventType !== 'meeting')
+                            ? `<p><i class="fas fa-clock fa-fw mr-1 text-amber-500"></i>Horário: <strong class="text-amber-700">A definir (${EventReservations.formatDurationPT(Math.round(Number(event.contractedHours) * 60))} contratadas)</strong></p>`
+                            : '';
 
                         // Valor deste dia (quando multi-dia): mostra o valor do dia + total do evento.
                         // Em pacote fechado (não multiplicado por dia), não exibe "Valor deste dia" para não confundir.
@@ -6971,7 +7081,7 @@
                                 <p><i class="fas fa-user fa-fw mr-1 text-gray-400"></i>Cliente: <strong>${clientNameDisplay}</strong></p>
                                 ${contactPhone ? `<p><i class="fas fa-phone fa-fw mr-1 text-gray-400"></i>Contato: <strong>${contactPhone}</strong></p>` : ''}
                                 ${eventAddressFull ? `<p><i class="fas fa-map-marker-alt fa-fw mr-1 text-gray-400"></i>Endereço: <strong class="break-all">${eventAddressFull}</strong></p>` : ''}
-                                ${hasTime ? `<p><i class="fas fa-clock fa-fw mr-1 text-gray-400"></i>Horário: <strong>${dayTimeDisplay}</strong>${staggeredBadge}${overrideBadge}</p>` : ''}
+                                ${hasTime ? `<p><i class="fas fa-clock fa-fw mr-1 text-gray-400"></i>Horário: <strong>${dayTimeDisplay}</strong>${staggeredBadge}${overrideBadge}${contractedHoursBadge}</p>` : openTimeLineHtml}
                                 ${yourCompany ? `<p><i class="fas fa-building fa-fw mr-1 text-gray-400"></i>Por: <strong>${yourCompany.name}</strong></p>` : ''}
                                 <!-- INÍCIO DA MODIFICAÇÃO: Monitor -->
                                 ${event.monitor ? `<p><i class="fas fa-user-shield fa-fw mr-1 text-gray-400"></i>Monitor: <strong>${event.monitor}</strong></p>` : ''}
@@ -8591,6 +8701,7 @@
                 startTime: event.startTime,
                 endTime: event.endTime,
                 timeSlots: event.timeSlots ?? null,
+                contractedHours: event.contractedHours ?? null,
                 monitor: event.monitor,
                 eventObservations: event.eventObservations,
                 paymentDetails: event.paymentDetails,
@@ -10338,13 +10449,26 @@
                 // Cálculo de preço unificado (mesma lógica do display): atrações × dias ativos (ou valor fechado);
                 // frete e locações externas contam uma vez.
                 const pricing = computeEventPricing();
-                const parsedEventTimes = mainTimeSlotsCtrl.read(true, {
-                    allowContinuous: !!(finalEndDate && finalEndDate > finalDate),
-                    continuous: !!(finalEndDate && finalEndDate > finalDate) && document.querySelector('input[name="event-time-mode"]:checked')?.value === 'continuous'
-                });
-                if (parsedEventTimes.error) {
-                    showToast(parsedEventTimes.error, true);
-                    return;
+                let parsedEventTimes = { startTime: null, endTime: null, timeSlots: null };
+                let resolvedContractedHours = null;
+                if (isMainTimeTbd()) {
+                    const ch = parseContractedHoursInput('event-contracted-hours');
+                    if (ch.error) {
+                        showToast(ch.error, true);
+                        return;
+                    }
+                    resolvedContractedHours = ch.value;
+                } else {
+                    parsedEventTimes = mainTimeSlotsCtrl.read(true, {
+                        allowContinuous: !!(finalEndDate && finalEndDate > finalDate),
+                        continuous: !!(finalEndDate && finalEndDate > finalDate) && document.querySelector('input[name="event-time-mode"]:checked')?.value === 'continuous'
+                    });
+                    if (parsedEventTimes.error) {
+                        showToast(parsedEventTimes.error, true);
+                        return;
+                    }
+                    const preserved = parseFloat(document.getElementById('event-contracted-hours')?.dataset?.preservedHours || '');
+                    resolvedContractedHours = Number.isFinite(preserved) && preserved > 0 ? preserved : null;
                 }
 
                 // Objeto base para envio à API
@@ -10367,6 +10491,7 @@
                     startTime: parsedEventTimes.startTime,
                     endTime: parsedEventTimes.endTime,
                     timeSlots: parsedEventTimes.timeSlots,
+                    contractedHours: resolvedContractedHours,
                     // A API espera 'items' ou 'toys'. Vamos mandar os dois para garantir.
                     items: toysForCurrentEvent.map(t => ({ id: t.id, quantity: t.quantity, price: t.price })),
                     toys: toysForCurrentEvent, // Mantendo para compatibilidade local se precisar
@@ -10941,6 +11066,14 @@
                     const isContMode = EventReservations.isContinuousMultiDay(eventToEdit);
                     const modeRadio = document.querySelector(`input[name="event-time-mode"][value="${isContMode ? 'continuous' : 'daily'}"]`);
                     if (modeRadio) modeRadio.checked = true;
+                    const tbdEl = document.getElementById('event-time-tbd');
+                    const hoursEl = document.getElementById('event-contracted-hours');
+                    const hasOpenHours = Number(eventToEdit.contractedHours) > 0 && !eventToEdit.startTime && !eventToEdit.endTime;
+                    if (tbdEl) tbdEl.checked = hasOpenHours;
+                    if (hoursEl) {
+                        hoursEl.value = Number(eventToEdit.contractedHours) > 0 ? String(eventToEdit.contractedHours) : '';
+                        hoursEl.dataset.preservedHours = Number(eventToEdit.contractedHours) > 0 ? String(eventToEdit.contractedHours) : '';
+                    }
                     const fixedPkgCb = document.getElementById('event-fixed-package-price');
                     if (fixedPkgCb) fixedPkgCb.checked = isFixedPackageMultiDay(eventToEdit);
                     syncMainTimeModeUI();
@@ -11056,6 +11189,13 @@
                     // Novo evento: sem data de término ainda → seletor de dias começa oculto/limpo
                     const dailyModeRadio = document.querySelector('input[name="event-time-mode"][value="daily"]');
                     if (dailyModeRadio) dailyModeRadio.checked = true;
+                    const tbdEl = document.getElementById('event-time-tbd');
+                    if (tbdEl) tbdEl.checked = false;
+                    const hoursEl = document.getElementById('event-contracted-hours');
+                    if (hoursEl) {
+                        hoursEl.value = '';
+                        hoursEl.dataset.preservedHours = '';
+                    }
                     const fixedPkgCb = document.getElementById('event-fixed-package-price');
                     if (fixedPkgCb) fixedPkgCb.checked = false;
                     renderMultiDaySelector([]);
@@ -11089,6 +11229,8 @@
                     mainTimeSlotsCtrl.setSlots(t.slots);
                     const dailyModeRadio = document.querySelector('input[name="event-time-mode"][value="daily"]');
                     if (dailyModeRadio) dailyModeRadio.checked = true;
+                    const tbdEl = document.getElementById('event-time-tbd');
+                    if (tbdEl) tbdEl.checked = false;
                     const fixedPkgCb = document.getElementById('event-fixed-package-price');
                     if (fixedPkgCb) fixedPkgCb.checked = false;
                     syncMainTimeModeUI();
@@ -11930,12 +12072,17 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
             const isLinkPricingFixed = () =>
                 linkCadastroDayCount() > 1 && document.querySelector('input[name="link-pricing-mode"]:checked')?.value === 'fixed';
 
+            const isLinkTimeTbd = () => !!document.getElementById('link-time-tbd')?.checked;
+
             const isLinkContinuousTime = () =>
-                !!linkCadastroEndDate() && document.querySelector('input[name="link-time-mode"]:checked')?.value === 'continuous';
+                !isLinkTimeTbd() && !!linkCadastroEndDate() && document.querySelector('input[name="link-time-mode"]:checked')?.value === 'continuous';
 
             const syncLinkTimeModeUI = () => {
+                const isTbd = isLinkTimeTbd();
+                const hoursWrap = document.getElementById('link-contracted-hours-wrap');
+                const inputsWrap = document.getElementById('link-time-inputs-wrap');
                 const endStr = linkCadastroEndDate();
-                const isMulti = !!endStr;
+                const isMulti = !isTbd && !!endStr;
                 const modeWrap = document.getElementById('link-time-mode-wrap');
                 const addBtn = document.getElementById('link-add-time-slot-btn');
                 const extraWrap = document.getElementById('link-extra-time-slots');
@@ -11943,6 +12090,24 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                 const stagHint = document.getElementById('link-staggered-hint');
                 const startLbl = document.getElementById('link-start-time-label');
                 const endLbl = document.getElementById('link-end-time-label');
+
+                if (hoursWrap) hoursWrap.classList.toggle('hidden', !isTbd);
+                if (inputsWrap) inputsWrap.classList.toggle('hidden', isTbd);
+
+                if (isTbd) {
+                    const sEl = document.getElementById('link-cadastro-start-time');
+                    const eEl = document.getElementById('link-cadastro-end-time');
+                    if (sEl) sEl.value = '';
+                    if (eEl) eEl.value = '';
+                    if (extraWrap) extraWrap.innerHTML = '';
+                    if (modeWrap) modeWrap.classList.add('hidden');
+                    if (addBtn) addBtn.classList.add('hidden');
+                    if (contHint) contHint.classList.add('hidden');
+                    if (stagHint) stagHint.classList.add('hidden');
+                    const hEl = document.getElementById('link-contracted-hours');
+                    if (hEl && !hEl.value.trim()) hEl.value = '4';
+                    return;
+                }
 
                 if (modeWrap) modeWrap.classList.toggle('hidden', !isMulti);
                 if (!isMulti) {
@@ -11974,6 +12139,10 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                 if (defaultPricingRadio) defaultPricingRadio.checked = true;
                 const defaultTimeModeRadio = document.querySelector('input[name="link-time-mode"][value="daily"]');
                 if (defaultTimeModeRadio) defaultTimeModeRadio.checked = true;
+                const linkTbdEl = document.getElementById('link-time-tbd');
+                if (linkTbdEl) linkTbdEl.checked = false;
+                const linkHoursEl = document.getElementById('link-contracted-hours');
+                if (linkHoursEl) linkHoursEl.value = '';
                 const endInput = document.getElementById('link-cadastro-end-date');
                 endInput.value = '';
                 endInput.min = dateStr;
@@ -12157,6 +12326,13 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
             document.querySelectorAll('input[name="link-time-mode"]').forEach(r => {
                 r.addEventListener('change', syncLinkTimeModeUI);
             });
+            document.getElementById('link-time-tbd')?.addEventListener('change', syncLinkTimeModeUI);
+            document.querySelectorAll('.link-hours-chip').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const el = document.getElementById('link-contracted-hours');
+                    if (el) el.value = btn.dataset.hours || '4';
+                });
+            });
             const maybeAutoSwitchLinkContinuous = () => {
                 if (!linkCadastroEndDate() || isLinkContinuousTime()) return;
                 const extraRows = document.querySelectorAll('#link-extra-time-slots .extra-time-slot-row').length;
@@ -12254,13 +12430,25 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                     showToast('Informe se o evento é de prefeitura.', true);
                     return;
                 }
-                const parsedLinkTimes = linkTimeSlotsCtrl.read(false, {
-                    allowContinuous: !!endDateStr,
-                    continuous: isLinkContinuousTime()
-                });
-                if (parsedLinkTimes.error) {
-                    showToast(parsedLinkTimes.error, true);
-                    return;
+                let parsedLinkTimes = { startTime: null, endTime: null, timeSlots: null };
+                let linkContractedHours = null;
+                if (isLinkTimeTbd()) {
+                    const ch = parseContractedHoursInput('link-contracted-hours');
+                    if (ch.error) {
+                        showToast(ch.error, true);
+                        document.getElementById('link-contracted-hours')?.focus();
+                        return;
+                    }
+                    linkContractedHours = ch.value;
+                } else {
+                    parsedLinkTimes = linkTimeSlotsCtrl.read(false, {
+                        allowContinuous: !!endDateStr,
+                        continuous: isLinkContinuousTime()
+                    });
+                    if (parsedLinkTimes.error) {
+                        showToast(parsedLinkTimes.error, true);
+                        return;
+                    }
                 }
                 const eventId = Date.now();
                 const clientNameInput = document.getElementById('link-cadastro-client-name').value.trim();
@@ -12275,6 +12463,7 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                     startTime: parsedLinkTimes.startTime,
                     endTime: parsedLinkTimes.endTime,
                     timeSlots: parsedLinkTimes.timeSlots,
+                    contractedHours: linkContractedHours,
                     items: linkCadastroToys.map(t => ({ id: t.id, quantity: t.quantity, price: t.price })),
                     price: totalPrice,
                     subtotal: subtotal,
@@ -13031,6 +13220,21 @@ CLÁUSULAS OBRIGATÓRIAS (use exatamente estes títulos como "## CLÁUSULA ... �
             document.querySelectorAll('input[name="event-time-mode"]').forEach(r => {
                 r.addEventListener('change', syncMainTimeModeUI);
             });
+            document.getElementById('event-time-tbd')?.addEventListener('change', syncMainTimeModeUI);
+            document.querySelectorAll('.event-hours-chip').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const el = document.getElementById('event-contracted-hours');
+                    if (el) el.value = btn.dataset.hours || '4';
+                });
+            });
+            document.getElementById('event-clear-contracted-hours-btn')?.addEventListener('click', () => {
+                const el = document.getElementById('event-contracted-hours');
+                if (el) {
+                    el.value = '';
+                    el.dataset.preservedHours = '';
+                }
+                syncMainTimeModeUI();
+            });
             document.getElementById('event-fixed-package-price')?.addEventListener('change', updateFinalPrice);
             const maybeAutoSwitchMainContinuous = () => {
                 if (!isMainMultiDayActive() || isMainContinuousTime()) return;
@@ -13063,10 +13267,13 @@ CLÁUSULAS OBRIGATÓRIAS (use exatamente estes títulos como "## CLÁUSULA ... �
                 // FIM DA MODIFICAÇÃO
                 const eventId = document.getElementById('event-id').value ?
                     parseInt(document.getElementById('event-id').value) : null;
-                const parsedToyTimes = mainTimeSlotsCtrl.read(true, {
-                    allowContinuous: isMainMultiDayActive(),
-                    continuous: isMainContinuousTime()
-                });
+                let parsedToyTimes = { startTime: '00:00', endTime: '24:00', error: null };
+                if (!isMainTimeTbd()) {
+                    parsedToyTimes = mainTimeSlotsCtrl.read(true, {
+                        allowContinuous: isMainMultiDayActive(),
+                        continuous: isMainContinuousTime()
+                    });
+                }
                 if (!selectedToyId || quantity < 1 || isNaN(price)) {
                     showToast('Selecione um brinquedo e insira quantidade e valor válidos.', true);
                     return;

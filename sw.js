@@ -1,5 +1,5 @@
 // Manter em sincronia com APP_VERSION em js/nav.js
-const CACHE_NAME = 'aero-festas-v3.32.4.1';
+const CACHE_NAME = 'aero-festas-v3.32.5';
 const SHARED_RECEIPT_CACHE = 'aero-shared-receipt-v1';
 const SHARED_RECEIPT_KEY = '/__shared_receipt_file__';
 

@@ -259,6 +259,7 @@
                         <input type="time" id="event-end" class="form-input w-full px-2 py-1.5 rounded-md bg-white text-sm font-semibold" style="min-height: 44px">
                     </div>
                     <div id="event-extra-time-slots" class="mt-2 space-y-2"></div>
+                    <p id="contracted-duration-badge" class="hidden text-[11px] font-bold text-amber-800 bg-amber-100/90 border border-amber-200 rounded-md px-2 py-1 mt-1.5"></p>
                     <label id="event-continuous-time-wrap" class="hidden flex items-center gap-2 mt-2 cursor-pointer select-none py-0.5">
                         <input type="checkbox" id="event-continuous-time" class="w-4 h-4 accent-indigo-600 shrink-0">
                         <span class="text-[11px] font-semibold text-indigo-700">Contínuo do 1º ao último dia</span>
@@ -270,6 +271,38 @@
                         <i class="fa-solid fa-layer-group mr-1"></i>Horário escalonado (vários turnos no dia).
                     </p>
                     <p id="event-time-error" class="hidden text-[11px] font-semibold text-red-600 mt-1.5"></p>
+                </div>
+            </div>
+
+            <!-- Alerta explícito: horário ultrapassa o período contratado -->
+            <div id="duration-exceeded-alert" class="hidden mb-3 p-3.5 rounded-xl bg-red-50 border-2 border-red-300">
+                <div class="flex items-start gap-2.5">
+                    <i class="fa-solid fa-clock text-red-600 mt-0.5 text-base"></i>
+                    <div class="flex-1 min-w-0">
+                        <p class="text-sm font-bold text-red-900">Horário ultrapassa o período contratado</p>
+                        <p id="duration-exceeded-detail" class="text-xs text-red-800 mt-0.5 leading-relaxed"></p>
+                        <a id="duration-exceeded-whatsapp" href="#" target="_blank" rel="noopener"
+                            class="hidden mt-2.5 w-full sm:w-auto px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 transition-all active:scale-95"
+                            style="min-height: 44px">
+                            <i class="fa-brands fa-whatsapp"></i> Falar com o vendedor (horas extras)
+                        </a>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Alerta explícito: horário indisponível na agenda/estoque -->
+            <div id="availability-conflict-alert" class="hidden mb-3 p-3.5 rounded-xl bg-red-50 border-2 border-red-300">
+                <div class="flex items-start gap-2.5">
+                    <i class="fa-solid fa-calendar-xmark text-red-600 mt-0.5 text-base"></i>
+                    <div class="flex-1 min-w-0">
+                        <p class="text-sm font-bold text-red-900">Horário indisponível na agenda</p>
+                        <p id="availability-conflict-detail" class="text-xs text-red-800 mt-0.5 leading-relaxed"></p>
+                        <a id="availability-conflict-whatsapp" href="#" target="_blank" rel="noopener"
+                            class="hidden mt-2.5 w-full sm:w-auto px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 transition-all active:scale-95"
+                            style="min-height: 44px">
+                            <i class="fa-brands fa-whatsapp"></i> Falar com o vendedor no WhatsApp
+                        </a>
+                    </div>
                 </div>
             </div>
 
@@ -628,6 +661,8 @@
             originalEnd: null,
             originalSlots: [],   // blocos de horário combinados pela equipe (escalonado ou único)
             originalContinuous: false,
+            hadOriginalTime: false,
+            contractedHours: null,
             dayTimeOverrides: null, // overrides de horário por dia (multi-dia), somente leitura para o contrato
             excludedDates: [],   // dias que a equipe removeu do intervalo (o cliente não edita)
             subtotal: 0,
@@ -899,6 +934,132 @@
                 .join('|');
         }
 
+        function toMinutesHHMM(hhmm) {
+            if (!TIME_HHMM_RE.test(String(hhmm || '').trim())) return null;
+            const [h, m] = String(hhmm).trim().split(':').map(Number);
+            return h * 60 + m;
+        }
+
+        function formatMinutesHHMM(totalMin) {
+            const clamped = Math.max(0, Math.min(23 * 60 + 59, Math.round(totalMin)));
+            const h = Math.floor(clamped / 60);
+            const m = clamped % 60;
+            return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+        }
+
+        function computeClientDurationMinutes(slots) {
+            let total = 0;
+            for (const s of (slots || [])) {
+                const st = toMinutesHHMM(s && s.startTime);
+                const et = toMinutesHHMM(s && s.endTime);
+                if (st !== null && et !== null && et > st) {
+                    total += et - st;
+                }
+            }
+            return total;
+        }
+
+        function formatDurationPT(minutes) {
+            const m = Math.max(0, Math.round(Number(minutes) || 0));
+            const h = Math.floor(m / 60);
+            const min = m % 60;
+            if (h === 0) return `${min}min`;
+            if (min === 0) return `${h}h`;
+            return `${h}h${String(min).padStart(2, '0')}`;
+        }
+
+        function getDurationViolation() {
+            if (!(Number(state.contractedHours) > 0) || isContinuousSchedule()) return null;
+            const parsed = readClientTimeSlots();
+            if (parsed.error || !parsed.slots.length) return null;
+            const chosenMin = computeClientDurationMinutes(parsed.slots);
+            const limitMin = Math.round(Number(state.contractedHours) * 60);
+            if (chosenMin <= limitMin) return null;
+            return {
+                chosenMin,
+                limitMin,
+                excessMin: chosenMin - limitMin,
+                message: `O horário selecionado tem ${formatDurationPT(chosenMin)}, excedendo em ${formatDurationPT(chosenMin - limitMin)} o período contratado de ${formatDurationPT(limitMin)}. Ajuste o horário para até ${formatDurationPT(limitMin)} ou fale com o vendedor para contratar horas extras.`
+            };
+        }
+
+        function renderContractedDurationBadge() {
+            const badge = $('contracted-duration-badge');
+            if (!badge) return;
+            if (!(Number(state.contractedHours) > 0)) {
+                badge.classList.add('hidden');
+                badge.textContent = '';
+                return;
+            }
+            const limitStr = formatDurationPT(Math.round(Number(state.contractedHours) * 60));
+            const parsed = readClientTimeSlots();
+            badge.textContent = !parsed.slots.length
+                ? `Escolha o horário · Período contratado: ${limitStr}`
+                : `Período contratado: ${limitStr}`;
+            badge.classList.remove('hidden');
+        }
+
+        function renderDurationExceededAlert() {
+            const box = $('duration-exceeded-alert');
+            if (!box) return;
+            const violation = getDurationViolation();
+            if (!violation) {
+                box.classList.add('hidden');
+                return;
+            }
+            $('duration-exceeded-detail').textContent = violation.message;
+            const waBtn = $('duration-exceeded-whatsapp');
+            const num = toWhatsAppNumber(state.companyPhone);
+            if (waBtn && num) {
+                const nome = firstName($('pf-nome')?.value || $('pj-razao')?.value || '');
+                const parsed = readClientTimeSlots();
+                const horarioTxt = formatSlotsShort(parsed.slots);
+                let msg = 'Olá! ';
+                if (nome) msg += `Aqui é ${nome}. `;
+                msg += `Meu evento está com período contratado de ${formatDurationPT(violation.limitMin)}, mas gostaria de fazer `;
+                msg += horarioTxt ? `das ${horarioTxt} (${formatDurationPT(violation.chosenMin)})` : `${formatDurationPT(violation.chosenMin)}`;
+                msg += '. Podemos ver o valor das horas extras?';
+                waBtn.href = `https://wa.me/${num}?text=${encodeURIComponent(msg)}`;
+                waBtn.classList.remove('hidden');
+            } else if (waBtn) {
+                waBtn.classList.add('hidden');
+            }
+            box.classList.remove('hidden');
+        }
+
+        function formatIsoDatesInText(text) {
+            return String(text || '').replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g, '$3/$2/$1');
+        }
+
+        function renderAvailabilityConflictAlert() {
+            const box = $('availability-conflict-alert');
+            if (!box) return;
+            if (!state.availability || state.availability.available !== false) {
+                box.classList.add('hidden');
+                return;
+            }
+            const reasonRaw = state.availability.reason || window.__lastAvailabilityReason || 'O horário escolhido já está ocupado na agenda.';
+            const detailEl = $('availability-conflict-detail');
+            if (detailEl) {
+                detailEl.textContent = `${formatIsoDatesInText(reasonRaw)} Escolha outro horário acima ou fale com o vendedor.`;
+            }
+            const waBtn = $('availability-conflict-whatsapp');
+            const num = toWhatsAppNumber(state.companyPhone);
+            if (waBtn && num) {
+                const nome = firstName($('pf-nome')?.value || $('pj-razao')?.value || '');
+                const dateFmt = formatDateShort($('event-date')?.value);
+                const horarioTxt = formatSlotsShort(readClientTimeSlots().slots);
+                let msg = 'Olá! ';
+                if (nome) msg += `Aqui é ${nome}. `;
+                msg += `Tentei selecionar o horário${horarioTxt ? ` (${horarioTxt})` : ''}${dateFmt ? ` no dia ${dateFmt}` : ''}, mas apareceu indisponível no link. Conseguimos ver um horário livre?`;
+                waBtn.href = `https://wa.me/${num}?text=${encodeURIComponent(msg)}`;
+                waBtn.classList.remove('hidden');
+            } else if (waBtn) {
+                waBtn.classList.add('hidden');
+            }
+            box.classList.remove('hidden');
+        }
+
         function readClientTimeSlots() {
             const raw = [{
                 startTime: ($('event-start')?.value || '').trim(),
@@ -1017,6 +1178,8 @@
         function onScheduleChanged() {
             refreshMultiDayUI();
             refreshClientStaggeredUI();
+            renderContractedDurationBadge();
+            renderDurationExceededAlert();
             renderScheduleChangeWarning();
             debouncedCheck();
         }
@@ -1330,6 +1493,24 @@
                 $('event-start')?.focus();
                 return false;
             }
+            if (Number(state.contractedHours) > 0 && !isContinuousSchedule()) {
+                if (!parsedTimes.slots.length) {
+                    alert('Escolha o horário de início e término do seu evento.');
+                    $('event-start')?.focus();
+                    return false;
+                }
+                const violation = getDurationViolation();
+                if (violation) {
+                    alert(violation.message);
+                    $('duration-exceeded-alert')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    return false;
+                }
+            }
+            if (state.availability && state.availability.available === false) {
+                alert(formatIsoDatesInText(state.availability.reason) || 'O horário escolhido está indisponível. Escolha outro horário.');
+                $('availability-conflict-alert')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                return false;
+            }
             const isPJ = document.querySelector('input[name="client-type"]:checked')?.value === 'PJ';
             const name = isPJ ? $('pj-razao').value.trim() : $('pf-nome').value.trim();
             if (!name) {
@@ -1612,7 +1793,14 @@
             const back = document.getElementById('back-btn');
             const dlBtn = document.getElementById('download-pdf-btn');
             const sucDl = document.getElementById('success-download-btn');
-            if (adv) adv.addEventListener('click', () => { if (validateStep1()) goToStep(2); });
+            if (adv) adv.addEventListener('click', async () => {
+                if (availabilityTimer || (!state.availability && ($('event-start')?.value || $('event-end')?.value))) {
+                    clearTimeout(availabilityTimer);
+                    availabilityTimer = null;
+                    await maybeCheckAvailability();
+                }
+                if (validateStep1()) goToStep(2);
+            });
             if (back) back.addEventListener('click', () => goToStep(1));
             if (dlBtn) dlBtn.addEventListener('click', downloadContractPDF);
             if (sucDl) sucDl.addEventListener('click', downloadContractPDF);
@@ -1922,6 +2110,7 @@
                     state.extraItems.splice(i, 1);
                     renderItems();
                     renderTotals();
+                    if (typeof debouncedCheck === 'function') debouncedCheck();
                     if (typeof markDirty === 'function') markDirty();
                 });
             });
@@ -2018,6 +2207,7 @@
                     renderItems();
                     renderTotals();
                     closeToyModal();
+                    if (typeof debouncedCheck === 'function') debouncedCheck();
                     if (typeof markDirty === 'function') markDirty();
                 });
             });
@@ -2040,21 +2230,28 @@
         $('toy-search').addEventListener('input', e => renderToyList(e.target.value));
 
         // ===== Disponibilidade =====
-        function setAvailabilityStatus(state) {
+        function setAvailabilityStatus(mode) {
             const el = $('availability-status');
             el.classList.remove('hidden');
-            if (state === 'unchanged') {
+            if (mode === 'unchanged') {
                 el.innerHTML = `<div class="status-pill status-ok"><i class="fa-solid fa-check"></i> Data e horário disponíveis</div>`;
-            } else if (state === 'checking') {
+            } else if (mode === 'available_open') {
+                const dur = computeClientDurationMinutes(readClientTimeSlots().slots);
+                const durTxt = dur > 0 ? ` (${formatDurationPT(dur)})` : '';
+                el.innerHTML = `<div class="status-pill status-ok"><i class="fa-solid fa-check"></i> Horário disponível${durTxt}</div>`;
+            } else if (mode === 'choose_time') {
+                el.innerHTML = `<div class="status-pill status-pending"><i class="fa-solid fa-clock"></i> Escolha o horário do seu evento</div>`;
+            } else if (mode === 'checking') {
                 el.innerHTML = `<div class="status-pill status-checking"><i class="fa-solid fa-spinner fa-spin"></i> Verificando disponibilidade...</div>`;
-            } else if (state === 'available') {
+            } else if (mode === 'available') {
                 el.innerHTML = `<div class="status-pill status-pending"><i class="fa-solid fa-hourglass-half"></i> Disponível — sujeito a confirmação da equipe</div>`;
-            } else if (state === 'unavailable') {
-                const reason = (window.__lastAvailabilityReason || 'Horário ocupado');
+            } else if (mode === 'unavailable') {
+                const reason = formatIsoDatesInText(window.__lastAvailabilityReason || 'Horário ocupado');
                 el.innerHTML = `<div class="status-pill status-error"><i class="fa-solid fa-circle-xmark"></i> ${reason} — escolha outro horário</div>`;
             } else {
                 el.classList.add('hidden');
             }
+            renderAvailabilityConflictAlert();
         }
 
         let availabilityTimer = null;
@@ -2076,6 +2273,7 @@
         function renderScheduleChangeWarning() {
             const box = $('schedule-change-warning');
             if (!dateTimeChanged()) { box.classList.add('hidden'); return; }
+            if (!state.hadOriginalTime && !dateChanged()) { box.classList.add('hidden'); return; }
 
             const antes = state.originalEndDate
                 ? `${formatDateShort(state.originalDate)} a ${formatDateShort(state.originalEndDate)}`
@@ -2161,17 +2359,26 @@
             const date = $('event-date').value;
             const endDate = currentEndDate();
             const parsedTimes = readClientTimeSlots();
-            if (!date) { setAvailabilityStatus('hidden'); return; }
+            if (!date) { state.availability = null; setAvailabilityStatus('hidden'); return; }
             if (parsedTimes.error) {
                 state.availability = { available: false, reason: parsedTimes.error };
                 window.__lastAvailabilityReason = parsedTimes.error;
                 setAvailabilityStatus('unavailable');
                 return;
             }
-            if (!dateTimeChanged()) { setAvailabilityStatus('unchanged'); state.availability = { available: true }; return; }
-
             const start = parsedTimes.startTime || '';
             const end = parsedTimes.endTime || '';
+            if (!state.hadOriginalTime && (!start || !end)) {
+                state.availability = null;
+                setAvailabilityStatus('choose_time');
+                return;
+            }
+            if (!dateTimeChanged() && state.extraItems.length === 0) {
+                state.availability = { available: true };
+                setAvailabilityStatus('unchanged');
+                return;
+            }
+
             setAvailabilityStatus('checking');
             try {
                 const url = new URL(`${API_BASE}/public/availability`);
@@ -2181,11 +2388,20 @@
                 if (end) url.searchParams.set('endTime', end);
                 if (parsedTimes.timeSlots) url.searchParams.set('timeSlots', parsedTimes.timeSlots);
                 if (eventId) url.searchParams.set('excludeId', eventId);
+                if (state.extraItems.length > 0) {
+                    url.searchParams.set('extraItems', JSON.stringify(state.extraItems.map(i => ({ id: i.id, quantity: i.quantidade || 1 }))));
+                }
                 const res = await fetch(url);
                 const json = await res.json();
                 state.availability = json;
                 window.__lastAvailabilityReason = json.reason;
-                setAvailabilityStatus(json.available ? 'available' : 'unavailable');
+                if (!json.available) {
+                    setAvailabilityStatus('unavailable');
+                } else if (!state.hadOriginalTime && !dateChanged()) {
+                    setAvailabilityStatus('available_open');
+                } else {
+                    setAvailabilityStatus('available');
+                }
             } catch (e) {
                 console.error('Erro ao verificar disponibilidade:', e);
                 state.availability = null;
@@ -2194,8 +2410,24 @@
         }
         const debouncedCheck = () => {
             clearTimeout(availabilityTimer);
-            availabilityTimer = setTimeout(maybeCheckAvailability, 500);
+            availabilityTimer = setTimeout(() => {
+                availabilityTimer = null;
+                maybeCheckAvailability();
+            }, 400);
         };
+        $('event-start')?.addEventListener('input', () => {
+            if (Number(state.contractedHours) > 0 && !isContinuousSchedule() && !$('event-end')?.value.trim()) {
+                const startMin = toMinutesHHMM($('event-start').value);
+                if (startMin !== null) {
+                    const endMin = startMin + Math.round(Number(state.contractedHours) * 60);
+                    if (endMin <= 23 * 60 + 59) {
+                        $('event-end').value = formatMinutesHHMM(endMin);
+                    }
+                }
+            }
+            onScheduleChanged();
+        });
+        $('event-end')?.addEventListener('input', onScheduleChanged);
         ['event-date', 'event-end-date', 'event-multiday', 'event-start', 'event-end', 'event-continuous-time'].forEach(id => {
             $(id)?.addEventListener('change', onScheduleChanged);
         });
@@ -2227,6 +2459,8 @@
                 state.originalEnd = ev.endTime || null;
                 state.originalSlots = loadedSlots;
                 state.originalContinuous = isCont;
+                state.hadOriginalTime = loadedSlots.length > 0;
+                state.contractedHours = ev.contractedHours != null ? Number(ev.contractedHours) : null;
                 state.dayTimeOverrides = ev.dayTimeOverrides || null;
                 state.excludedDates = parseExcluded(ev.excludedDates);
                 // activeDates vem pronto do backend e é a mesma contagem que a equipe usou
@@ -2265,7 +2499,14 @@
 
                 renderItems();
                 renderTotals();
-                setAvailabilityStatus('unchanged');
+                renderContractedDurationBadge();
+                renderDurationExceededAlert();
+                if (!state.hadOriginalTime) {
+                    setAvailabilityStatus('choose_time');
+                } else {
+                    state.availability = { available: true };
+                    setAvailabilityStatus('unchanged');
+                }
 
                 if (ev.isBirthday) $('birthday-section').classList.remove('hidden');
 
@@ -2490,17 +2731,37 @@
                 return;
             }
 
-            // Valida horários (inclusive escalonados)
+            // Valida horários (inclusive escalonados e duração contratada)
             const parsedSubmitTimes = readClientTimeSlots();
             if (parsedSubmitTimes.error) {
                 alert(parsedSubmitTimes.error);
                 $('event-start')?.focus();
                 return;
             }
+            if (Number(state.contractedHours) > 0 && !isContinuousSchedule()) {
+                if (!parsedSubmitTimes.slots.length) {
+                    alert('Escolha o horário de início e término do seu evento.');
+                    $('event-start')?.focus();
+                    return;
+                }
+                const violation = getDurationViolation();
+                if (violation) {
+                    alert(violation.message);
+                    $('duration-exceeded-alert')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    return;
+                }
+            }
 
-            // Se cliente alterou data/horário e o sistema marcou indisponível, bloqueia.
-            if (dateTimeChanged() && state.availability && state.availability.available === false) {
-                alert(state.availability.reason || 'O horário escolhido aparenta estar ocupado. Por favor, escolha outro.');
+            if (availabilityTimer || (!state.availability && (parsedSubmitTimes.startTime || parsedSubmitTimes.endTime))) {
+                clearTimeout(availabilityTimer);
+                availabilityTimer = null;
+                await maybeCheckAvailability();
+            }
+
+            // Se o horário escolhido estiver indisponível na agenda/estoque, bloqueia.
+            if (state.availability && state.availability.available === false) {
+                alert(formatIsoDatesInText(state.availability.reason) || 'O horário escolhido aparenta estar ocupado. Por favor, escolha outro.');
+                $('availability-conflict-alert')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
                 return;
             }
 

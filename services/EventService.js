@@ -22,7 +22,7 @@ const CONTRACT_ALLOWED_MIME = [
 ];
 
 const TRACKED_FIELDS = [
-    'routeId', 'departureAt', 'availableAt', 'date', 'endDate', 'excludedDates', 'dateOverrides', 'startTime', 'endTime', 'timeSlots', 'revenueMode', 'clientName', 'price', 'subtotal', 'paymentStatus',
+    'routeId', 'departureAt', 'availableAt', 'date', 'endDate', 'excludedDates', 'dateOverrides', 'startTime', 'endTime', 'timeSlots', 'contractedHours', 'revenueMode', 'clientName', 'price', 'subtotal', 'paymentStatus',
     'monitor', 'clientAddress', 'cidade', 'uf', 'status', 'eventObservations',
     'discountValue', 'deliveryFee', 'signalAmount', 'signalReceived', 'eventType', 'municipalityStatus',
     'isTicketSale', 'estimatedValue', 'ticketGrossSold', 'ticketSchoolPercent', 'ticketNetTotal', 'ticketItems',
@@ -137,7 +137,10 @@ function describeScheduleChange(before, next) {
 
     const beforeTimes = timesToBR(before);
     const nextTimes = timesToBR(next);
-    if (beforeTimes !== nextTimes) parts.push(`Horário: ${beforeTimes} → ${nextTimes}`);
+    const wasOpenHours = Number(before.contractedHours) > 0 && !before.startTime && !before.endTime;
+    if (beforeTimes !== nextTimes && !(wasOpenHours && beforeRange === nextRange)) {
+        parts.push(`Horário: ${beforeTimes} → ${nextTimes}`);
+    }
 
     if (!parts.length) return null;
 
@@ -157,6 +160,18 @@ const toFloatOrNull = (v) => {
     const n = parseFloat(v);
     return Number.isFinite(n) ? n : null;
 };
+
+function normalizeContractedHours(v) {
+    if (v === undefined) return undefined;
+    if (v === null || v === '') return null;
+    const n = parseFloat(v);
+    if (!Number.isFinite(n) || n <= 0 || n > 24) {
+        const err = new Error('Duração contratada inválida (informe entre 0,5 e 24 horas).');
+        err.status = 400;
+        throw err;
+    }
+    return Math.round(n * 100) / 100;
+}
 
 // Condições de pagamento do contrato: texto público que o cliente lê e assina.
 // Normaliza quebras de linha e recusa texto absurdo em vez de cortar — truncar aqui
@@ -266,6 +281,7 @@ function buildEventFields(evt, userId) {
         startTime: resolvedStartTime,
         endTime: resolvedEndTime,
         ...(resolvedTimeSlots !== undefined ? { timeSlots: resolvedTimeSlots } : {}),
+        ...(evt.contractedHours !== undefined ? { contractedHours: normalizeContractedHours(evt.contractedHours) } : {}),
         price: toFloatOr(evt.price, 0),
 
         clientType: evt.clientType,
@@ -694,6 +710,7 @@ async function getPublicEvent(id) {
         startTime: event.startTime,
         endTime: event.endTime,
         timeSlots: event.timeSlots,
+        contractedHours: event.contractedHours,
         dayTimeOverrides: extractPublicDayTimeOverrides(event.dateOverrides),
         companyName: event.company?.name || '',
         company: event.company ? {
@@ -842,14 +859,36 @@ async function updatePublicEvent(id, d, meta = {}) {
         updateData.excludedDates = pruneExcludedDates(before.excludedDates, nextDate, nextEndDate);
     }
 
-    // Pedido de alteração: o cliente pode mexer, mas o vendedor precisa confirmar.
-    const changeNote = describeScheduleChange(before, {
+    const effStart = updateData.startTime !== undefined ? updateData.startTime : before.startTime;
+    const effEnd = updateData.endTime !== undefined ? updateData.endTime : before.endTime;
+    const effSlots = updateData.timeSlots !== undefined ? updateData.timeSlots : before.timeSlots;
+    const nextSchedule = {
         date: nextDate,
         endDate: nextEndDate,
-        startTime: updateData.startTime !== undefined ? updateData.startTime : before.startTime,
-        endTime: updateData.endTime !== undefined ? updateData.endTime : before.endTime,
-        timeSlots: updateData.timeSlots !== undefined ? updateData.timeSlots : before.timeSlots
-    });
+        startTime: effStart,
+        endTime: effEnd,
+        timeSlots: effSlots
+    };
+
+    if (Number(before.contractedHours) > 0 && !reservations.isContinuousMultiDay(nextSchedule)) {
+        if (!effStart || !effEnd) {
+            const err = new Error('Escolha o horário de início e término do seu evento.');
+            err.status = 400;
+            throw err;
+        }
+        const chosenMin = reservations.computeSlotsDurationMinutes(nextSchedule);
+        const limitMin = Math.round(Number(before.contractedHours) * 60);
+        if (chosenMin > limitMin) {
+            const err = new Error(
+                `O horário escolhido (${reservations.formatDurationPT(chosenMin)}) ultrapassa o período contratado de ${reservations.formatDurationPT(limitMin)}. Ajuste o horário ou fale com o vendedor para contratar horas extras.`
+            );
+            err.status = 400;
+            throw err;
+        }
+    }
+
+    // Pedido de alteração: o cliente pode mexer, mas o vendedor precisa confirmar.
+    const changeNote = describeScheduleChange(before, nextSchedule);
     if (changeNote) updateData.clientChangeNote = changeNote;
 
     const proposed = { ...before, ...updateData, items: [...before.items, ...normalizeItems(d.newItems)] };
@@ -970,7 +1009,7 @@ async function listPublicToys() {
 // Verifica se há conflito com outro evento em QUALQUER dia do período pedido.
 // Retorna { available: boolean, reason?: string, conflictDates?: string[] } — nunca confirma
 // de forma definitiva, apenas indica se *aparenta* estar livre.
-async function checkAvailability({ date, endDate, startTime, endTime, timeSlots, excludeEventId }) {
+async function checkAvailability({ date, endDate, startTime, endTime, timeSlots, excludeEventId, extraItems }) {
     if (!date) return { available: false, reason: 'Data obrigatória' };
 
     const isMultiDay = !!(date && endDate && endDate > date);
@@ -1011,9 +1050,42 @@ async function checkAvailability({ date, endDate, startTime, endTime, timeSlots,
         },
         select: {
             id: true, date: true, endDate: true, excludedDates: true,
-            startTime: true, endTime: true, timeSlots: true, eventType: true, departureAt: true, availableAt: true, dateOverrides: true, paymentStatus: true
+            startTime: true, endTime: true, timeSlots: true, eventType: true, departureAt: true, availableAt: true, dateOverrides: true, paymentStatus: true,
+            ...(excludeEventId ? { routeId: true, items: { select: { toyId: true, quantity: true } } } : {})
         }
     });
+
+    if (excludeEventId && typeof prisma.event?.findUnique === 'function' && typeof prisma.toy?.findMany === 'function') {
+        const currentEvent = await prisma.event.findUnique({
+            where: { id: parseFloat(excludeEventId) },
+            include: { items: true }
+        });
+        if (currentEvent) {
+            const combinedItems = [...(currentEvent.items || []), ...normalizeItems(extraItems)];
+            if (combinedItems.length > 0) {
+                const inventory = await prisma.toy.findMany({ select: { id: true, name: true, quantity: true } });
+                const nextEnd = endDate || null;
+                const nextExcluded = (currentEvent.excludedDates && (date !== currentEvent.date || nextEnd !== currentEvent.endDate))
+                    ? pruneExcludedDates(currentEvent.excludedDates, date, nextEnd)
+                    : currentEvent.excludedDates;
+                const proposed = {
+                    ...currentEvent,
+                    date,
+                    endDate: nextEnd,
+                    excludedDates: nextExcluded,
+                    startTime: effStart || null,
+                    endTime: effEnd || null,
+                    timeSlots: isContinuous ? JSON.stringify({ mode: 'continuous' }) : (norm?.timeSlots ?? null),
+                    items: combinedItems
+                };
+                const stockError = reservations.conflict(proposed, candidates, inventory);
+                if (stockError) {
+                    return { available: false, reason: stockError, conflictType: 'stock' };
+                }
+                return { available: true };
+            }
+        }
+    }
 
     const conflicts = requested.filter((iso, idx) => {
         const reqStart = (isContinuous && requested.length >= 2) ? (idx === 0 ? (effStart || '00:00') : '00:00') : (effStart || '00:00');

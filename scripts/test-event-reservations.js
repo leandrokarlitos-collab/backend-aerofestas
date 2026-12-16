@@ -515,3 +515,186 @@ test('EventService.upsertEvent e checkAvailability suportam período contínuo m
     });
     assert.equal(okEnd.available, true);
 });
+
+// --- TESTES DE DURAÇÃO CONTRATADA (HORÁRIO A DEFINIR PELO CLIENTE) ---
+
+test('computeSlotsDurationMinutes e formatDurationPT calculam e formatam corretamente', () => {
+    assert.equal(R.computeSlotsDurationMinutes([{ startTime: '14:00', endTime: '18:00' }]), 240);
+    assert.equal(R.computeSlotsDurationMinutes({
+        startTime: '08:00',
+        endTime: '17:00',
+        timeSlots: JSON.stringify([
+            { startTime: '08:00', endTime: '10:30' },
+            { startTime: '14:00', endTime: '16:00' }
+        ])
+    }), 270);
+    assert.equal(R.formatDurationPT(240), '4h');
+    assert.equal(R.formatDurationPT(270), '4h30');
+    assert.equal(R.formatDurationPT(45), '45min');
+});
+
+test('EventService.upsertEvent salva contractedHours e rejeita valores fora da faixa', async () => {
+    let upsertedData = null;
+    const service = serviceWith({
+        event: {
+            findUnique: async () => null,
+            findMany: async () => [],
+            aggregate: async () => ({ _max: { code: 1000 } }),
+            upsert: async ({ create }) => { upsertedData = create; return { ...create, items: [], externalRentals: [], route: null, assignments: [] }; }
+        },
+        toy: { findMany: async () => [{ id: 7, name: 'Castelo', quantity: 1 }] }
+    });
+
+    await service.upsertEvent({
+        date: '2026-12-28',
+        startTime: null,
+        endTime: null,
+        timeSlots: null,
+        contractedHours: 4,
+        items: [{ id: 7, quantity: 1, price: 300 }],
+        subtotal: 300,
+        price: 300
+    }, { id: 'admin-1' });
+
+    assert.equal(upsertedData.contractedHours, 4);
+    assert.equal(upsertedData.startTime, null);
+    assert.equal(upsertedData.endTime, null);
+
+    for (const invalid of [0, -1, 30]) {
+        await assert.rejects(
+            service.upsertEvent({
+                date: '2026-12-28',
+                contractedHours: invalid,
+                items: [{ id: 7, quantity: 1, price: 300 }]
+            }, { id: 'admin-1' }),
+            e => e.status === 400
+        );
+    }
+});
+
+test('EventService.updatePublicEvent valida período contratado e não gera clientChangeNote quando horário era a definir', async () => {
+    let updatedPayload = null;
+    const before = {
+        id: 900,
+        date: '2026-12-28',
+        endDate: null,
+        startTime: null,
+        endTime: null,
+        timeSlots: null,
+        contractedHours: 4,
+        items: [{ toyId: 7, quantity: 1 }],
+        signedAt: null
+    };
+    const service = serviceWith({
+        event: {
+            findUnique: async () => before,
+            findMany: async () => [],
+            update: async ({ data }) => { updatedPayload = data; return { ...before, ...data }; }
+        },
+        toy: { findMany: async () => [{ id: 7, name: 'Castelo', quantity: 2 }] },
+        pushSubscription: { findMany: async () => [] }
+    });
+
+    // Exceder as 4h contratadas deve retornar 400
+    await assert.rejects(
+        service.updatePublicEvent(900, {
+            clientType: 'PF',
+            clientName: 'Cliente Teste',
+            date: '2026-12-28',
+            startTime: '14:00',
+            endTime: '19:00',
+            timeSlots: null
+        }),
+        e => e.status === 400 && /ultrapassa o período contratado/.test(e.message)
+    );
+
+    // 4h exatas (14:00-18:00) passa e não gera clientChangeNote
+    await service.updatePublicEvent(900, {
+        clientType: 'PF',
+        clientName: 'Cliente Teste',
+        date: '2026-12-28',
+        startTime: '14:00',
+        endTime: '18:00',
+        timeSlots: null
+    });
+    assert.equal(updatedPayload.startTime, '14:00');
+    assert.equal(updatedPayload.endTime, '18:00');
+    assert.equal(updatedPayload.clientChangeNote, undefined);
+});
+
+test('EventService.checkAvailability com excludeEventId checa conflito real de estoque por brinquedo', async () => {
+    const currentEvent = {
+        id: 950,
+        date: '2026-12-29',
+        endDate: null,
+        startTime: null,
+        endTime: null,
+        timeSlots: null,
+        contractedHours: 4,
+        items: [{ toyId: 7, quantity: 1 }]
+    };
+    const otherSameToy = {
+        id: 951,
+        date: '2026-12-29',
+        endDate: null,
+        startTime: '14:00',
+        endTime: '18:00',
+        timeSlots: null,
+        eventType: 'event',
+        items: [{ toyId: 7, quantity: 1 }]
+    };
+    const otherDifferentToy = {
+        id: 952,
+        date: '2026-12-29',
+        endDate: null,
+        startTime: '14:00',
+        endTime: '18:00',
+        timeSlots: null,
+        eventType: 'event',
+        items: [{ toyId: 9, quantity: 1 }]
+    };
+
+    // Estoque = 1 do brinquedo 7 e outro evento já usa o brinquedo 7 às 14h-18h → indisponível
+    const busyService = serviceWith({
+        event: {
+            findUnique: async () => currentEvent,
+            findMany: async () => [otherSameToy]
+        },
+        toy: {
+            findMany: async () => [
+                { id: 7, name: 'Castelo', quantity: 1 },
+                { id: 9, name: 'Touro', quantity: 1 }
+            ]
+        }
+    });
+    const busyRes = await busyService.checkAvailability({
+        date: '2026-12-29',
+        startTime: '15:00',
+        endTime: '19:00',
+        excludeEventId: 950
+    });
+    assert.equal(busyRes.available, false);
+    assert.equal(busyRes.conflictType, 'stock');
+    assert.match(busyRes.reason, /Castelo/);
+
+    // Se há 2 unidades ou o outro evento usa outro brinquedo (9) → disponível!
+    const freeService = serviceWith({
+        event: {
+            findUnique: async () => currentEvent,
+            findMany: async () => [otherDifferentToy]
+        },
+        toy: {
+            findMany: async () => [
+                { id: 7, name: 'Castelo', quantity: 1 },
+                { id: 9, name: 'Touro', quantity: 1 }
+            ]
+        }
+    });
+    const freeRes = await freeService.checkAvailability({
+        date: '2026-12-29',
+        startTime: '15:00',
+        endTime: '19:00',
+        excludeEventId: 950
+    });
+    assert.equal(freeRes.available, true);
+});
