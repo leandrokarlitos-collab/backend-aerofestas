@@ -3249,6 +3249,10 @@
                     <input type="text" id="link-cadastro-client-name" class="form-input w-full px-3 py-2 rounded-md" placeholder="Ex: Maria Oliveira">
                 </div>
                 <div class="mb-3">
+                    <label for="link-cadastro-client-phone" class="block text-sm font-medium text-gray-700 mb-1">Telefone do Cliente</label>
+                    <input type="tel" id="link-cadastro-client-phone" class="form-input w-full px-3 py-2 rounded-md" placeholder="(62) 9 9999-9999" inputmode="tel" maxlength="16">
+                </div>
+                <div class="mb-3">
                             <label for="link-municipality-status" class="block text-sm font-medium text-gray-700 mb-1">É um evento de prefeitura? <span class="text-red-500">*</span></label>
                             <select id="link-municipality-status" class="form-input w-full px-3 py-2 rounded-md">
                                 <option value="">Selecione</option>
@@ -3397,6 +3401,10 @@
                     <div class="flex items-center justify-between text-sm mb-1.5">
                         <span class="text-gray-500"><i class="fas fa-user mr-1.5 text-amber-400"></i>Cliente</span>
                         <span id="link-share-client" class="font-semibold text-gray-800">—</span>
+                    </div>
+                    <div id="link-share-phone-row" class="flex items-center justify-between text-sm mb-1.5 hidden">
+                        <span class="text-gray-500"><i class="fas fa-phone mr-1.5 text-amber-400"></i>Telefone</span>
+                        <span id="link-share-phone" class="font-semibold text-gray-800 tabular-nums">—</span>
                     </div>
                     <div class="flex items-center justify-between text-sm mb-1.5">
                         <span id="link-share-date-label" class="text-gray-500"><i class="fas fa-calendar-day mr-1.5 text-amber-400"></i>Data</span>
@@ -11614,7 +11622,48 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
             let linkCadastroToys = [];
             let linkCadastroDateStr = '';
             // Contexto do último link gerado (para montar a mensagem premium de compartilhamento)
-            let linkShareContext = { clientName: '', companyName: '', dateBR: '', signalAmount: 0, url: '' };
+            let linkShareContext = { clientName: '', clientPhone: '', companyName: '', dateBR: '', signalAmount: 0, url: '' };
+
+            const formatLinkClientPhone = (value) => {
+                const digits = String(value || '').replace(/\D/g, '').slice(0, 11);
+                if (digits.length <= 10) {
+                    return digits
+                        .replace(/^(\d{2})(\d)/, '($1) $2')
+                        .replace(/^(\(\d{2}\) )(\d{4})(\d)/, '$1$2-$3');
+                }
+                return digits
+                    .replace(/^(\d{2})(\d)/, '($1) $2')
+                    .replace(/^(\(\d{2}\) )(\d)(\d)/, '$1$2 $3')
+                    .replace(/^(\(\d{2}\) \d )(\d{4})(\d)/, '$1$2-$3');
+            };
+
+            const toLinkWhatsAppNumber = (phone) => {
+                const digits = String(phone || '').replace(/\D/g, '');
+                if (digits.length < 10) return '';
+                return digits.length <= 11 ? `55${digits}` : digits;
+            };
+
+            const renderLinkSharePhone = (phone) => {
+                const row = document.getElementById('link-share-phone-row');
+                const val = document.getElementById('link-share-phone');
+                if (!row || !val) return;
+                const clean = String(phone || '').trim();
+                if (clean) {
+                    val.textContent = clean;
+                    row.classList.remove('hidden');
+                } else {
+                    val.textContent = '—';
+                    row.classList.add('hidden');
+                }
+            };
+
+            (() => {
+                const phoneInput = document.getElementById('link-cadastro-client-phone');
+                if (!phoneInput) return;
+                const applyPhoneMask = () => { phoneInput.value = formatLinkClientPhone(phoneInput.value); };
+                phoneInput.addEventListener('input', applyPhoneMask);
+                phoneInput.addEventListener('blur', applyPhoneMask);
+            })();
 
             // ===== Condições de pagamento que entram no contrato =====
             // Modelos deliberadamente SEM valores em R$: o cliente ainda pode adicionar atrações e
@@ -11711,6 +11760,7 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                 endInput.value = '';
                 endInput.min = dateStr;
                 document.getElementById('link-cadastro-client-name').value = '';
+                document.getElementById('link-cadastro-client-phone').value = '';
                 setMunicipalityForm('link-municipality-status', null);
                 linkTimeSlotsCtrl.clear();
                 document.getElementById('link-discount-type').value = 'fixed';
@@ -11952,11 +12002,13 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                 }
                 const eventId = Date.now();
                 const clientNameInput = document.getElementById('link-cadastro-client-name').value.trim();
+                const clientPhoneInput = document.getElementById('link-cadastro-client-phone').value.trim();
                 const eventData = {
                     id: eventId,
                     date: linkCadastroDateStr,
                     endDate: endDateStr || null,
                     clientName: clientNameInput || null,
+                    clientPhone: clientPhoneInput || null,
                     yourCompanyId: parseFloat(selectedCompanyId),
                     startTime: parsedLinkTimes.startTime,
                     endTime: parsedLinkTimes.endTime,
@@ -11994,10 +12046,11 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                     const dateBR = endDateStr
                         ? `${fmtDateBR(linkCadastroDateStr)} a ${fmtDateBR(endDateStr)}`
                         : fmtDateBR(linkCadastroDateStr);
-                    linkShareContext = { clientName: clientNameInput, companyName, dateBR, isMultiDay: !!endDateStr, signalAmount, url };
+                    linkShareContext = { clientName: clientNameInput, clientPhone: clientPhoneInput, companyName, dateBR, isMultiDay: !!endDateStr, signalAmount, url };
 
                     // Preenche o resumo discreto
                     document.getElementById('link-share-client').textContent = clientNameInput || 'A definir';
+                    renderLinkSharePhone(clientPhoneInput);
                     document.getElementById('link-share-date').textContent = dateBR;
                     document.getElementById('link-share-date-label').innerHTML =
                         `<i class="fas fa-calendar-day mr-1.5 text-amber-400"></i>${endDateStr ? 'Período' : 'Data'}`;
@@ -12046,10 +12099,12 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                     : fmtDateBR(event.date);
                 const signalAmount = Number(event.signalAmount) || 0;
                 const clientName = event.clientName || '';
-                linkShareContext = { clientName, companyName, dateBR, isMultiDay, signalAmount, url };
+                const clientPhone = (event.clientType === 'PJ' ? (event.repPhone || event.clientPhone) : event.clientPhone) || '';
+                linkShareContext = { clientName, clientPhone, companyName, dateBR, isMultiDay, signalAmount, url };
 
                 document.getElementById('link-cadastro-url').value = url;
                 document.getElementById('link-share-client').textContent = clientName || 'A definir';
+                renderLinkSharePhone(clientPhone);
                 document.getElementById('link-share-date').textContent = dateBR || '—';
                 document.getElementById('link-share-date-label').innerHTML =
                     `<i class="fas fa-calendar-day mr-1.5 text-amber-400"></i>${isMultiDay ? 'Período' : 'Data'}`;
@@ -12087,9 +12142,11 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
             };
 
             document.getElementById('link-share-btn').addEventListener('click', () => {
-                const url = document.getElementById('link-cadastro-url').value;
                 const message = buildLinkShareMessage();
-                if (navigator.share) {
+                const waNumber = toLinkWhatsAppNumber(linkShareContext.clientPhone);
+                if (waNumber) {
+                    window.open(`https://wa.me/${waNumber}?text=${encodeURIComponent(message)}`, '_blank');
+                } else if (navigator.share) {
                     navigator.share({ title: 'Convite de Evento - Aero Festas', text: message }).catch(() => {});
                 } else {
                     window.open(`https://wa.me/?text=${encodeURIComponent(message)}`, '_blank');

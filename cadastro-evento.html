@@ -707,6 +707,11 @@
                 const isPJ = r.value === 'PJ' && r.checked;
                 $('pf-fields').classList.toggle('hidden', isPJ);
                 $('pj-fields').classList.toggle('hidden', !isPJ);
+                if (isPJ && !$('pj-rep-telefone').value.trim() && $('pf-telefone').value.trim()) {
+                    $('pj-rep-telefone').value = $('pf-telefone').value;
+                } else if (!isPJ && !$('pf-telefone').value.trim() && $('pj-rep-telefone').value.trim()) {
+                    $('pf-telefone').value = $('pj-rep-telefone').value;
+                }
             });
         });
 
@@ -2194,7 +2199,7 @@
                     $('pj-endereco-empresa').value = ev.companyAddress || '';
                     $('pj-rep-nome').value = ev.repName || '';
                     $('pj-rep-cpf').value = ev.repCpf ? masks.cpf(ev.repCpf) : '';
-                    $('pj-rep-telefone').value = ev.repPhone ? masks.phone(ev.repPhone) : '';
+                    $('pj-rep-telefone').value = (ev.repPhone || ev.clientPhone) ? masks.phone(ev.repPhone || ev.clientPhone) : '';
                     $('pj-rep-telefone-reserva').value = ev.repPhoneBackup ? masks.phone(ev.repPhoneBackup) : '';
                     $('pj-social').value = ev.clientSocial || '';
                 } else {
