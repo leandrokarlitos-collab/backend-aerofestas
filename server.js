@@ -39,6 +39,7 @@ const companyRouter = require('./routes/companies');
 const vehicleRouter = require('./routes/vehicles');
 const eventRouteRouter = require('./routes/eventRoutes');
 const aiRouter = require('./routes/ai');
+const museRoutes = require('./routes/muse');
 const cron = require('node-cron');
 const webpush = require('./config/webpush');
 const { errorHandler, installProcessHandlers } = require('./middleware/errorHandler');
@@ -398,6 +399,16 @@ app.use('/api/daily-plans', dailyPlanRoutes);
 // [DESATIVADO] WhatsApp module desconectado
 // app.use('/api/whatsapp', whatsappRoutes);
 app.use('/api/backup', backupRoutes);
+
+// Rate limit dedicado à integração privada do Muse
+const museLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 120,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Limite de requisições da integração Muse excedido. Tente novamente em alguns minutos.' }
+});
+app.use('/api/muse', museLimiter, museRoutes);
 
 // --- NOTIFICAÇÕES PUSH ---
 

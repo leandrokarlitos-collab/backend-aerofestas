@@ -1,0 +1,1607 @@
+const crypto = require('crypto');
+const prisma = require('../prisma/client');
+const reservations = require('../js/eventReservations');
+const EventService = require('./EventService');
+const AIService = require('./AIService');
+const { logAudit } = require('./audit');
+const { uploadReceipt, normalizeReceiptMime, ALLOWED_RECEIPT_MIME } = require('./ReceiptUploadService');
+const {
+    MAX_DIAS_PERIODO,
+    isIsoDate,
+    countDaysInRange,
+    eventActiveDates,
+    parseExcludedDates
+} = require('../utils/eventDates');
+
+const MAX_RANGE_DAYS = 90;
+const SAO_PAULO_TZ = 'America/Sao_Paulo';
+
+/**
+ * Cria um Error com status HTTP associado.
+ * @param {number} status
+ * @param {string} message
+ */
+function httpError(status, message) {
+    const err = new Error(message);
+    err.status = status;
+    return err;
+}
+
+/**
+ * Retorna a data civil atual (YYYY-MM-DD) no fuso America/Sao_Paulo.
+ * @param {Date} [now]
+ * @returns {string}
+ */
+function getTodaySaoPaulo(now = new Date()) {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: SAO_PAULO_TZ,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+    }).formatToParts(now);
+
+    const map = {};
+    for (const p of parts) map[p.type] = p.value;
+    return `${map.year}-${map.month}-${map.day}`;
+}
+
+/**
+ * Retorna ano e mês (1-12) atuais no fuso America/Sao_Paulo.
+ * @param {Date} [now]
+ * @returns {{ mes: number, ano: number }}
+ */
+function getCurrentMonthYearSaoPaulo(now = new Date()) {
+    const today = getTodaySaoPaulo(now);
+    const [ano, mes] = today.split('-').map(Number);
+    return { mes, ano };
+}
+
+/**
+ * Soma N dias a uma data ISO (YYYY-MM-DD) usando aritmética UTC ao meio-dia (sem shift de fuso).
+ * @param {string} isoDate
+ * @param {number} deltaDays
+ * @returns {string}
+ */
+function addDaysIso(isoDate, deltaDays) {
+    const d = new Date(`${isoDate}T12:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + deltaDays);
+    return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Valida e normaliza uma janela [inicio, fim] com teto de MAX_RANGE_DAYS dias.
+ * @param {string|undefined} rawInicio
+ * @param {string|undefined} rawFim
+ * @param {{ defaultDays?: number, defaultToCurrentMonth?: boolean }} [opts]
+ * @returns {{ inicio: string, fim: string }}
+ */
+function resolveDateRange(rawInicio, rawFim, opts = {}) {
+    let inicio = rawInicio ? String(rawInicio).trim() : '';
+    let fim = rawFim ? String(rawFim).trim() : '';
+
+    if (!inicio && !fim) {
+        if (opts.defaultToCurrentMonth) {
+            const { mes, ano } = getCurrentMonthYearSaoPaulo();
+            return getMonthBounds(mes, ano);
+        }
+        inicio = getTodaySaoPaulo();
+        fim = addDaysIso(inicio, opts.defaultDays ?? 7);
+    } else if (inicio && !fim) {
+        if (!isIsoDate(inicio)) throw httpError(400, 'Parâmetro "inicio" inválido. Use o formato YYYY-MM-DD.');
+        fim = addDaysIso(inicio, opts.defaultDays ?? 7);
+    } else if (!inicio && fim) {
+        if (!isIsoDate(fim)) throw httpError(400, 'Parâmetro "fim" inválido. Use o formato YYYY-MM-DD.');
+        inicio = addDaysIso(fim, -(opts.defaultDays ?? 7));
+    } else {
+        if (!isIsoDate(inicio)) throw httpError(400, 'Parâmetro "inicio" inválido. Use o formato YYYY-MM-DD.');
+        if (!isIsoDate(fim)) throw httpError(400, 'Parâmetro "fim" inválido. Use o formato YYYY-MM-DD.');
+    }
+
+    if (inicio > fim) {
+        throw httpError(400, 'A data "inicio" não pode ser posterior à data "fim".');
+    }
+    if (countDaysInRange(inicio, fim) > MAX_RANGE_DAYS) {
+        throw httpError(400, `Período muito longo (máximo de ${MAX_RANGE_DAYS} dias por consulta).`);
+    }
+
+    return { inicio, fim };
+}
+
+/**
+ * Retorna os limites YYYY-MM-DD de um mês/ano (1-12).
+ * @param {number} mes
+ * @param {number} ano
+ */
+function getMonthBounds(mes, ano) {
+    const mStr = String(mes).padStart(2, '0');
+    const lastDay = new Date(Date.UTC(ano, mes, 0)).getUTCDate();
+    return {
+        inicio: `${ano}-${mStr}-01`,
+        fim: `${ano}-${mStr}-${String(lastDay).padStart(2, '0')}`
+    };
+}
+
+/**
+ * Valida e resolve mês (1-12) e ano (2000-2100).
+ */
+function resolveMonthYear(rawMes, rawAno) {
+    const current = getCurrentMonthYearSaoPaulo();
+    const mes = (rawMes !== undefined && rawMes !== '') ? Number(rawMes) : current.mes;
+    const ano = (rawAno !== undefined && rawAno !== '') ? Number(rawAno) : current.ano;
+
+    if (!Number.isInteger(mes) || mes < 1 || mes > 12) {
+        throw httpError(400, 'Parâmetro "mes" inválido (use 1 a 12).');
+    }
+    if (!Number.isInteger(ano) || ano < 2000 || ano > 2100) {
+        throw httpError(400, 'Parâmetro "ano" inválido (use 2000 a 2100).');
+    }
+
+    const { inicio, fim } = getMonthBounds(mes, ano);
+    return { mes, ano, inicio, fim, monthStr: `${ano}-${String(mes).padStart(2, '0')}` };
+}
+
+function isEventActive(ev) {
+    return !!ev && ev.eventType !== 'meeting' && ev.status !== 'cancelado' && ev.paymentStatus !== 'Cancelado';
+}
+
+function isNotCancelled(ev) {
+    return !!ev && ev.status !== 'cancelado' && ev.paymentStatus !== 'Cancelado';
+}
+
+/**
+ * DTO sanitizado de evento para a API do Muse (whitelist estrita).
+ * Exclui CPF, CNPJ, RG, nascimento, redes sociais, contratos, assinaturas, PIX e IPs.
+ */
+function formatMuseEvent(ev, rangeStart = null, rangeEnd = null) {
+    if (!ev) return null;
+
+    const endDate = ev.endDate && ev.endDate > ev.date ? ev.endDate : ev.date;
+    const isMultiDay = Boolean(ev.endDate && ev.endDate > ev.date);
+
+    return {
+        id: ev.id,
+        codigo: ev.code != null ? `#${ev.code}` : null,
+        tipo: ev.eventType || 'event',
+        status: ev.status || null,
+        situacaoPrefeitura: ev.municipalityStatus || null,
+        cliente: {
+            nome: ev.clientName || null,
+            tipo: ev.clientType || null,
+            telefone: ev.clientPhone || null,
+            telefoneReserva: ev.clientPhoneBackup || null,
+            representanteNome: ev.repName || null,
+            representanteTelefone: ev.repPhone || null
+        },
+        datas: {
+            inicio: ev.date,
+            fim: endDate,
+            multiDia: isMultiDay,
+            diasAtivos: eventActiveDates(ev, rangeStart, rangeEnd),
+            datasExcluidas: parseExcludedDates(ev.excludedDates),
+            saidaDeposito: ev.departureAt || null,
+            liberacaoDeposito: ev.availableAt || null
+        },
+        horarios: {
+            inicio: ev.startTime || null,
+            fim: ev.endTime || null,
+            formatado: reservations.formatTimeSlots(ev, 'short') || null,
+            duracaoContratadaHoras: ev.contractedHours ?? null,
+            blocos: reservations.parseTimeSlots(ev.timeSlots)
+        },
+        local: {
+            endereco: ev.clientAddress || null,
+            complemento: ev.complemento || null,
+            referencia: ev.referencia || null,
+            bairro: ev.bairro || null,
+            cidade: ev.cidade || null,
+            uf: ev.uf || null,
+            cep: ev.cep || null
+        },
+        aniversariante: ev.isBirthday ? { nome: ev.birthdayPersonName || null } : null,
+        brinquedos: (ev.items || []).map(i => ({
+            toyId: i.toyId ?? null,
+            nome: i.toy?.name || 'Item',
+            quantidade: i.quantity || 1
+        })),
+        locacoesExternas: (ev.externalRentals || []).map(r => ({
+            descricao: r.description,
+            quantidade: r.quantity || 1,
+            fornecedor: r.supplier || null,
+            custo: Number(r.cost) || 0
+        })),
+        equipe: {
+            monitoresEscalados: (ev.assignments || []).map(a => ({
+                monitorId: a.monitorId,
+                nome: a.monitor?.nome || 'Monitor',
+                papel: a.papel || 'monitor',
+                dia: a.dia || null,
+                horaChegadaGalpao: a.horaChegadaGalpao || null
+            })),
+            textoLegado: ev.monitor || null
+        },
+        rota: ev.route ? {
+            id: ev.route.id,
+            baseCity: ev.route.baseCity,
+            departureAt: ev.route.departureAt,
+            availableAt: ev.route.availableAt,
+            veiculos: (ev.route.vehicles || []).map(v => ({
+                nome: v.vehicleName,
+                placa: v.vehiclePlate || null,
+                temCarreta: Boolean(v.hasTrailer)
+            }))
+        } : null,
+        financeiro: {
+            valorTotal: ev.price ?? null,
+            subtotal: ev.subtotal ?? null,
+            taxaEntrega: ev.deliveryFee ?? null,
+            desconto: ev.discountValue ?? null,
+            tipoDesconto: ev.discountType || null,
+            sinal: ev.signalAmount ?? null,
+            sinalRecebido: Boolean(ev.signalReceived),
+            statusPagamento: ev.paymentStatus || null,
+            vendaIngresso: Boolean(ev.isTicketSale),
+            valorEstimado: ev.estimatedValue ?? null,
+            liquidoIngresso: ev.ticketNetTotal ?? null
+        },
+        observacoes: ev.eventObservations || null,
+        pedidoAlteracaoCliente: ev.clientChangeNote || null
+    };
+}
+
+const EVENT_MUSE_INCLUDE = {
+    items: {
+        include: {
+            toy: { select: { id: true, name: true, quantity: true } }
+        }
+    },
+    assignments: {
+        include: {
+            monitor: { select: { id: true, nome: true } }
+        }
+    },
+    externalRentals: true,
+    route: {
+        include: {
+            vehicles: { orderBy: { order: 'asc' } }
+        }
+    }
+};
+
+/**
+ * Calcula intervalos ocupados por uma alocação de monitor em um evento.
+ */
+function assignmentIntervals(ev, dia) {
+    if (ev.eventType === 'meeting') {
+        const d = dia || ev.date;
+        if (!d) return [];
+        return [{ start: `${d}T${ev.startTime || '00:00'}`, end: `${d}T${ev.endTime || '24:00'}` }];
+    }
+
+    const baseIntervals = reservations.localIntervals(ev);
+    if (dia) {
+        const filtered = baseIntervals.filter(i => i.start.slice(0, 10) === dia);
+        if (filtered.length > 0) return filtered;
+        return [{ start: `${dia}T${ev.startTime || '00:00'}`, end: `${dia}T${ev.endTime || '24:00'}` }];
+    }
+    return reservations.intervals(ev);
+}
+
+/**
+ * Detecta conflitos de escala de monitores e eventos sem equipe no período.
+ */
+function computeAgendaAlerts(activeEvents, inventory) {
+    const semEquipe = [];
+    for (const ev of activeEvents) {
+        if (ev.eventType === 'meeting') continue;
+        const temEscalados = Array.isArray(ev.assignments) && ev.assignments.length > 0;
+        const temLegado = Boolean(ev.monitor && String(ev.monitor).trim());
+        if (!temEscalados && !temLegado) {
+            semEquipe.push({
+                eventoId: ev.id,
+                codigo: ev.code != null ? `#${ev.code}` : null,
+                clienteNome: ev.clientName || null,
+                data: ev.date
+            });
+        }
+    }
+
+    // Conflitos de monitor: mesmo monitorId em dois eventos diferentes com horários sobrepostos
+    const byMonitor = new Map();
+    for (const ev of activeEvents) {
+        for (const a of (ev.assignments || [])) {
+            if (!a.monitorId) continue;
+            const list = byMonitor.get(a.monitorId) || [];
+            list.push({
+                ev,
+                monitorNome: a.monitor?.nome || 'Monitor',
+                dia: a.dia || null,
+                intervals: assignmentIntervals(ev, a.dia)
+            });
+            byMonitor.set(a.monitorId, list);
+        }
+    }
+
+    const conflitosMonitor = [];
+    const seenPairs = new Set();
+    for (const [monitorId, entries] of byMonitor.entries()) {
+        for (let i = 0; i < entries.length; i++) {
+            for (let j = i + 1; j < entries.length; j++) {
+                const a = entries[i];
+                const b = entries[j];
+                if (a.ev.id === b.ev.id) continue;
+
+                const hasOverlap = a.intervals.some(ia =>
+                    b.intervals.some(ib => reservations.overlap(ia, ib))
+                );
+                if (!hasOverlap) continue;
+
+                const pairIds = [a.ev.id, b.ev.id].sort((x, y) => x - y);
+                const pairKey = `${monitorId}:${pairIds[0]}:${pairIds[1]}`;
+                if (seenPairs.has(pairKey)) continue;
+                seenPairs.add(pairKey);
+
+                conflitosMonitor.push({
+                    monitorId,
+                    monitorNome: a.monitorNome,
+                    eventos: [
+                        {
+                            eventoId: a.ev.id,
+                            codigo: a.ev.code != null ? `#${a.ev.code}` : null,
+                            clienteNome: a.ev.clientName || null,
+                            data: a.ev.date,
+                            horario: reservations.formatTimeSlots(a.ev, 'short') || null
+                        },
+                        {
+                            eventoId: b.ev.id,
+                            codigo: b.ev.code != null ? `#${b.ev.code}` : null,
+                            clienteNome: b.ev.clientName || null,
+                            data: b.ev.date,
+                            horario: reservations.formatTimeSlots(b.ev, 'short') || null
+                        }
+                    ]
+                });
+            }
+        }
+    }
+
+    // Conflitos de estoque entre os eventos ativos de locação
+    const conflitosEstoque = [];
+    const rentalEvents = activeEvents.filter(isEventActive);
+    for (let i = 0; i < rentalEvents.length; i++) {
+        const ev = rentalEvents[i];
+        const others = rentalEvents.filter((_, idx) => idx !== i);
+        const stockErr = reservations.conflict(ev, others, inventory);
+        if (stockErr) {
+            conflitosEstoque.push({
+                eventoId: ev.id,
+                codigo: ev.code != null ? `#${ev.code}` : null,
+                clienteNome: ev.clientName || null,
+                data: ev.date,
+                detalhe: stockErr
+            });
+        }
+    }
+
+    return { semEquipe, conflitosMonitor, conflitosEstoque };
+}
+
+/**
+ * Lista eventos da agenda no período com alertas operacionais.
+ */
+async function listAgenda({ inicio, fim, incluirCancelados = false, tipo } = {}) {
+    const range = resolveDateRange(inicio, fim, { defaultDays: 7 });
+
+    if (tipo && !['event', 'meeting'].includes(tipo)) {
+        throw httpError(400, 'Parâmetro "tipo" inválido (use "event" ou "meeting").');
+    }
+
+    const candidates = await prisma.event.findMany({
+        where: {
+            OR: [
+                { date: { lte: range.fim }, OR: [{ endDate: { gte: range.inicio } }, { date: { gte: range.inicio } }] },
+                { departureAt: { lte: `${range.fim}T24:00` }, availableAt: { gt: `${range.inicio}T00:00` } }
+            ]
+        },
+        include: EVENT_MUSE_INCLUDE,
+        orderBy: [{ date: 'asc' }, { startTime: 'asc' }]
+    });
+
+    const filtered = candidates.filter(ev => {
+        if (!incluirCancelados && !isNotCancelled(ev)) return false;
+        if (tipo && (ev.eventType || 'event') !== tipo) return false;
+        return true;
+    });
+
+    filtered.sort((a, b) => {
+        const dc = String(a.date || '').localeCompare(String(b.date || ''));
+        if (dc !== 0) return dc;
+        return String(a.startTime || '').localeCompare(String(b.startTime || ''));
+    });
+
+    const activeForAlerts = candidates.filter(isNotCancelled);
+    const inventory = await prisma.toy.findMany({
+        select: { id: true, name: true, quantity: true }
+    });
+    const alertas = computeAgendaAlerts(activeForAlerts, inventory);
+
+    return {
+        periodo: { inicio: range.inicio, fim: range.fim },
+        total: filtered.length,
+        eventos: filtered.map(ev => formatMuseEvent(ev, range.inicio, range.fim)),
+        alertas
+    };
+}
+
+/**
+ * Busca um único evento por ID numérico ou código (#1001 / 1001).
+ */
+async function getAgendaById(idOrCode) {
+    const raw = String(idOrCode || '').trim();
+    if (!raw) throw httpError(400, 'Identificador do evento obrigatório.');
+
+    const cleanCode = raw.startsWith('#') ? raw.slice(1).trim() : raw;
+    let ev = null;
+
+    if (!raw.startsWith('#') && /^\d+(\.\d+)?$/.test(raw)) {
+        const numId = parseFloat(raw);
+        if (Number.isFinite(numId)) {
+            ev = await prisma.event.findUnique({
+                where: { id: numId },
+                include: EVENT_MUSE_INCLUDE
+            });
+        }
+    }
+
+    if (!ev && /^\d+$/.test(cleanCode)) {
+        const codeInt = parseInt(cleanCode, 10);
+        if (Number.isSafeInteger(codeInt)) {
+            ev = await prisma.event.findUnique({
+                where: { code: codeInt },
+                include: EVENT_MUSE_INCLUDE
+            });
+        }
+    }
+
+    if (!ev) return null;
+    return formatMuseEvent(ev);
+}
+
+/**
+ * Interpreta o parâmetro `brinquedos` (JSON ou "toyId:qty,toyId:qty").
+ */
+function parseBrinquedosQuery(raw) {
+    if (raw === undefined || raw === null || String(raw).trim() === '') return [];
+    const text = String(raw).trim();
+
+    if (text.startsWith('[')) {
+        let parsed;
+        try {
+            parsed = JSON.parse(text);
+        } catch {
+            throw httpError(400, 'Parâmetro "brinquedos" JSON inválido.');
+        }
+        if (!Array.isArray(parsed)) {
+            throw httpError(400, 'Parâmetro "brinquedos" deve ser uma lista.');
+        }
+        return parsed.map(item => {
+            const toyId = Number(item.toyId ?? item.id);
+            const quantity = parseInt(item.quantity ?? item.quantidade ?? 1, 10);
+            if (!Number.isFinite(toyId) || !Number.isInteger(quantity) || quantity < 1) {
+                throw httpError(400, 'Item inválido em "brinquedos".');
+            }
+            return { toyId, quantity };
+        });
+    }
+
+    return text.split(',').map(part => {
+        const [idStr, qtyStr] = part.trim().split(':');
+        const toyId = Number(idStr);
+        const quantity = qtyStr !== undefined ? parseInt(qtyStr, 10) : 1;
+        if (!Number.isFinite(toyId) || !Number.isInteger(quantity) || quantity < 1) {
+            throw httpError(400, 'Formato inválido em "brinquedos". Use JSON ou "id:qtd,id:qtd".');
+        }
+        return { toyId, quantity };
+    });
+}
+
+/**
+ * Consulta disponibilidade de data/horário e estoque por brinquedo.
+ */
+async function checkAvailability({ data, dataFim, horaInicio, horaFim, brinquedos } = {}) {
+    if (!data || !isIsoDate(String(data).trim())) {
+        throw httpError(400, 'Parâmetro "data" obrigatório no formato YYYY-MM-DD.');
+    }
+    const startDate = String(data).trim();
+    const endDate = dataFim && String(dataFim).trim() ? String(dataFim).trim() : null;
+    if (endDate && !isIsoDate(endDate)) {
+        throw httpError(400, 'Parâmetro "dataFim" inválido. Use o formato YYYY-MM-DD.');
+    }
+    if (endDate && endDate < startDate) {
+        throw httpError(400, 'A data "dataFim" não pode ser anterior à "data".');
+    }
+    if (countDaysInRange(startDate, endDate) > MAX_DIAS_PERIODO) {
+        throw httpError(400, `Período muito longo (máximo de ${MAX_DIAS_PERIODO} dias).`);
+    }
+
+    const timeRe = /^([01]\d|2[0-3]):[0-5]\d$/;
+    const effStart = horaInicio ? String(horaInicio).trim() : null;
+    const effEnd = horaFim ? String(horaFim).trim() : null;
+    if (effStart && !timeRe.test(effStart)) throw httpError(400, 'Parâmetro "horaInicio" inválido (use HH:MM).');
+    if (effEnd && !timeRe.test(effEnd)) throw httpError(400, 'Parâmetro "horaFim" inválido (use HH:MM).');
+
+    const requestedItems = parseBrinquedosQuery(brinquedos);
+
+    const scheduleCheck = await EventService.checkAvailability({
+        date: startDate,
+        endDate: endDate || undefined,
+        startTime: effStart || undefined,
+        endTime: effEnd || undefined
+    });
+
+    const requestedDays = eventActiveDates({ date: startDate, endDate });
+    const rangeStart = requestedDays[0];
+    const rangeEnd = requestedDays[requestedDays.length - 1];
+
+    const candidates = await prisma.event.findMany({
+        where: {
+            OR: [
+                { date: { lte: rangeEnd }, OR: [{ endDate: { gte: rangeStart } }, { date: { gte: rangeStart } }] },
+                { departureAt: { lte: `${rangeEnd}T24:00` }, availableAt: { gt: `${rangeStart}T00:00` } }
+            ],
+            status: { not: 'cancelado' }
+        },
+        include: EVENT_MUSE_INCLUDE,
+        orderBy: [{ date: 'asc' }, { startTime: 'asc' }]
+    });
+
+    const activeCandidates = candidates.filter(isNotCancelled);
+    const inventory = await prisma.toy.findMany({
+        select: { id: true, name: true, quantity: true },
+        orderBy: { name: 'asc' }
+    });
+
+    const isMultiDay = Boolean(endDate && endDate > startDate);
+    const isContinuous = Boolean(isMultiDay && effStart && effEnd && effEnd <= effStart);
+    const windows = requestedDays.map((iso, idx) => ({
+        start: `${iso}T${(isContinuous && requestedDays.length >= 2) ? (idx === 0 ? effStart : '00:00') : (effStart || '00:00')}`,
+        end: `${iso}T${(isContinuous && requestedDays.length >= 2) ? (idx === requestedDays.length - 1 ? effEnd : '24:00') : (effEnd || '24:00')}`
+    }));
+
+    const requestedMap = new Map(requestedItems.map(i => [i.toyId, i.quantity]));
+    const estoque = [];
+    const conflitosBrinquedos = [];
+
+    for (const toy of inventory) {
+        if (requestedMap.size > 0 && !requestedMap.has(toy.id)) continue;
+
+        let peakReserved = 0;
+        for (const win of windows) {
+            const resQty = reservations.reserved(toy.id, win, activeCandidates);
+            if (resQty > peakReserved) peakReserved = resQty;
+        }
+        const total = toy.quantity || 0;
+        const disponivelQtd = Math.max(0, total - peakReserved);
+
+        const entry = {
+            toyId: toy.id,
+            nome: toy.name,
+            total,
+            reservado: peakReserved,
+            disponivel: disponivelQtd
+        };
+
+        if (requestedMap.has(toy.id)) {
+            const solicitado = requestedMap.get(toy.id);
+            entry.solicitado = solicitado;
+            entry.atende = solicitado <= disponivelQtd;
+            if (!entry.atende) {
+                conflitosBrinquedos.push({
+                    toyId: toy.id,
+                    nome: toy.name,
+                    solicitado,
+                    disponivel: disponivelQtd,
+                    total
+                });
+            }
+        }
+
+        estoque.push(entry);
+    }
+
+    for (const reqItem of requestedItems) {
+        if (!inventory.some(t => t.id === reqItem.toyId)) {
+            conflitosBrinquedos.push({
+                toyId: reqItem.toyId,
+                nome: 'Brinquedo não encontrado',
+                solicitado: reqItem.quantity,
+                disponivel: 0,
+                total: 0
+            });
+        }
+    }
+
+    // Quando brinquedos específicos são consultados, a disponibilidade real depende do estoque deles
+    // (dois eventos no mesmo horário são permitidos se houver estoque suficiente).
+    const disponivel = requestedItems.length > 0
+        ? conflitosBrinquedos.length === 0
+        : Boolean(scheduleCheck.available);
+
+    let motivo = scheduleCheck.reason || null;
+    if (requestedItems.length > 0) {
+        motivo = conflitosBrinquedos.length > 0
+            ? `Estoque insuficiente para: ${conflitosBrinquedos.map(c => `${c.nome} (pedido ${c.solicitado}, disponível ${c.disponivel})`).join('; ')}.`
+            : null;
+    }
+
+    return {
+        disponivel,
+        motivo,
+        datasConflito: scheduleCheck.conflictDates || [],
+        periodo: {
+            inicio: startDate,
+            fim: endDate || startDate,
+            horaInicio: effStart,
+            horaFim: effEnd
+        },
+        eventosNoPeriodo: activeCandidates.map(ev => ({
+            id: ev.id,
+            codigo: ev.code != null ? `#${ev.code}` : null,
+            tipo: ev.eventType || 'event',
+            clienteNome: ev.clientName || null,
+            inicio: ev.date,
+            fim: ev.endDate && ev.endDate > ev.date ? ev.endDate : ev.date,
+            horario: reservations.formatTimeSlots(ev, 'short') || null
+        })),
+        estoque,
+        conflitosBrinquedos
+    };
+}
+
+/**
+ * Lista o catálogo de brinquedos e quantidades em estoque.
+ */
+async function listToys() {
+    const toys = await prisma.toy.findMany({
+        select: { id: true, name: true, quantity: true, defaultPrice: true },
+        orderBy: { name: 'asc' }
+    });
+
+    return {
+        total: toys.length,
+        brinquedos: toys.map(t => ({
+            id: t.id,
+            nome: t.name,
+            quantidadeTotal: t.quantity,
+            precoSugerido: t.defaultPrice ?? null
+        }))
+    };
+}
+
+// --- HELPERS FINANCEIROS (fiel a routes/finance.js, sem alterar o arquivo original) ---
+
+function parseExcludedDatesFin(evt) {
+    if (!evt.excludedDates) return [];
+    if (Array.isArray(evt.excludedDates)) return evt.excludedDates;
+    try { return JSON.parse(evt.excludedDates) || []; } catch { return []; }
+}
+
+function eventActiveDatesFin(evt) {
+    const start = evt.date;
+    if (!start) return [];
+    const end = (evt.endDate && evt.endDate >= start) ? evt.endDate : start;
+    if (evt.eventType === 'meeting' || end === start) return [start];
+    const excluded = new Set(parseExcludedDatesFin(evt));
+    const out = [];
+    const d = new Date(start + 'T00:00:00');
+    const ed = new Date(end + 'T00:00:00');
+    while (d <= ed) {
+        const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        if (!excluded.has(iso)) out.push(iso);
+        d.setDate(d.getDate() + 1);
+    }
+    return out;
+}
+
+function subtotalOfItemsFin(items) {
+    return (items || []).reduce((a, i) => a + ((i.price != null ? Number(i.price) : 0) * (i.quantity || 1)), 0);
+}
+
+function parseOverridesFin(evt) {
+    if (!evt.dateOverrides) return {};
+    if (typeof evt.dateOverrides === 'object') return evt.dateOverrides;
+    try { return JSON.parse(evt.dateOverrides) || {}; } catch { return {}; }
+}
+
+function dayValueFin(dayIso, basePerDay, overrides) {
+    const ov = overrides[dayIso];
+    if (ov && Array.isArray(ov.items)) return (ov.subtotal != null) ? Number(ov.subtotal) : subtotalOfItemsFin(ov.items);
+    return basePerDay;
+}
+
+function eventFractionInRange(evt, startStr, endStr) {
+    const active = eventActiveDatesFin(evt);
+    if (!active.length) return 0;
+    if (evt.isTicketSale || (evt.revenueMode || 'perDay') === 'upfront') {
+        return (evt.date >= startStr && evt.date <= endStr) ? 1 : 0;
+    }
+    const overrides = parseOverridesFin(evt);
+    const basePerDay = subtotalOfItemsFin(evt.items);
+    const weights = active.map(d => dayValueFin(d, basePerDay, overrides));
+    let totalW = weights.reduce((a, b) => a + b, 0);
+    const useCount = totalW <= 0;
+    if (useCount) totalW = active.length;
+    let rangeW = 0;
+    active.forEach((d, i) => { if (d >= startStr && d <= endStr) rangeW += (useCount ? 1 : weights[i]); });
+    return totalW > 0 ? rangeW / totalW : 0;
+}
+
+function eventRevenueInRange(evt, startStr, endStr) {
+    if (evt.isTicketSale) {
+        if (evt.ticketNetTotal == null) return 0;
+        return (evt.date >= startStr && evt.date <= endStr) ? (Number(evt.ticketNetTotal) || 0) : 0;
+    }
+    return (Number(evt.price) || 0) * eventFractionInRange(evt, startStr, endStr);
+}
+
+function eventRentalsInRange(evt, startStr, endStr) {
+    const rentals = (evt.externalRentals || []).reduce((s, r) => s + (Number(r.cost) || 0), 0);
+    if (!rentals) return 0;
+    return rentals * eventFractionInRange(evt, startStr, endStr);
+}
+
+function parseInstallmentDatesFE(fe) {
+    const raw = fe.installmentDates;
+    if (!raw) return [];
+    if (Array.isArray(raw)) return raw;
+    try { return JSON.parse(raw) || []; } catch { return []; }
+}
+
+function isFixedExpenseActiveInMonth(fe, ano, mes, monthStr) {
+    const installmentDates = parseInstallmentDatesFE(fe);
+    if (installmentDates.length) {
+        return installmentDates.some(d => (d || '').slice(0, 7) === monthStr);
+    }
+    if (fe.recurrenceType === 'parcelada' && fe.startDate) {
+        const [startYear, startMonth] = fe.startDate.split('-').map(Number);
+        const monthsDiff = (ano - startYear) * 12 + (mes - startMonth);
+        return monthsDiff >= 0 && monthsDiff < (fe.installments || 0);
+    }
+    if (fe.startDate) {
+        const [startYear, startMonth] = fe.startDate.split('-').map(Number);
+        const monthsDiff = (ano - startYear) * 12 + (mes - startMonth);
+        return monthsDiff >= 0;
+    }
+    return true;
+}
+
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+/**
+ * Resumo financeiro consolidado de um mês/ano (somente leitura, sem dados sensíveis).
+ */
+async function getFinanceSummary({ mes, ano } = {}) {
+    const { mes: m, ano: y, inicio: startStr, fim: endStr, monthStr } = resolveMonthYear(mes, ano);
+
+    const [events, transactions, monitorPayments, fixedExpenses, employees, commissionScales] = await Promise.all([
+        prisma.event.findMany({
+            where: {
+                date: { lte: endStr },
+                OR: [
+                    { endDate: { gte: startStr } },
+                    { date: { gte: startStr } }
+                ]
+            },
+            include: { externalRentals: true, items: true }
+        }),
+        prisma.transaction.findMany({
+            where: { date: { gte: startStr, lte: endStr } }
+        }),
+        prisma.pagamentoMonitor.findMany({
+            where: { data: { gte: startStr, lte: endStr } }
+        }),
+        prisma.fixedExpense.findMany({ orderBy: { dueDay: 'asc' } }),
+        prisma.funcionario.findMany(),
+        prisma.faixaComissao.findMany({ orderBy: { ateValor: 'asc' } })
+    ]);
+
+    const eventosDoMes = events.filter(evt => evt.status !== 'cancelado' && evt.paymentStatus !== 'Cancelado');
+    const receitaEventos = eventosDoMes.reduce((acc, evt) => acc + eventRevenueInRange(evt, startStr, endStr), 0);
+    const externalRentalsExpense = eventosDoMes.reduce((acc, evt) => acc + eventRentalsInRange(evt, startStr, endStr), 0);
+
+    const recebimentosMap = new Map();
+    for (const evt of eventosDoMes) {
+        const status = evt.paymentStatus || 'Não informado';
+        const val = eventRevenueInRange(evt, startStr, endStr);
+        const cur = recebimentosMap.get(status) || { status, quantidade: 0, valor: 0 };
+        cur.quantidade += 1;
+        cur.valor += val;
+        recebimentosMap.set(status, cur);
+    }
+
+    const revenueTransactions = transactions.filter(t => t.type === 'REVENUE');
+    const expenseTransactions = transactions.filter(t => t.type === 'EXPENSE');
+
+    const receitaManual = revenueTransactions.reduce((acc, t) => acc + (t.amount || 0), 0);
+    const receitaTotal = receitaEventos + receitaManual;
+
+    const expensesFromTransactions = expenseTransactions.reduce((acc, t) => acc + (t.amount || 0), 0);
+
+    const categoryMap = new Map();
+    for (const t of expenseTransactions) {
+        const cat = t.category || 'Sem categoria';
+        const cur = categoryMap.get(cat) || { categoria: cat, quantidade: 0, valor: 0 };
+        cur.quantidade += 1;
+        cur.valor += Number(t.amount) || 0;
+        categoryMap.set(cat, cur);
+    }
+
+    const monitorPaid = monitorPayments
+        .filter(p => p.statusPagamento === 'Executado')
+        .reduce((acc, p) => acc + (p.pagamento || 0), 0);
+
+    const monitorPendingDetails = monitorPayments
+        .filter(p => p.statusPagamento !== 'Executado')
+        .map(p => ({
+            id: p.id,
+            descricao: `Monitor: ${p.nome}`,
+            valor: round2(p.pagamento || 0),
+            tipo: 'monitor'
+        }));
+    const monitorPending = monitorPendingDetails.reduce((acc, p) => acc + p.valor, 0);
+
+    const fixedPendingDetails = [];
+    for (const fe of fixedExpenses) {
+        if (!isFixedExpenseActiveInMonth(fe, y, m, monthStr)) continue;
+        const alreadyPaid = expenseTransactions.some(t =>
+            t.description && t.description.includes(fe.description) && t.description.includes('[Conta Fixa]')
+        );
+        if (!alreadyPaid) {
+            fixedPendingDetails.push({
+                id: fe.id,
+                descricao: fe.description,
+                valor: round2(fe.amount || 0),
+                diaVencimento: fe.dueDay,
+                tipo: 'conta_fixa'
+            });
+        }
+    }
+    const fixedPending = fixedPendingDetails.reduce((acc, p) => acc + p.valor, 0);
+
+    let percentualComissao = 0;
+    if (commissionScales.length > 0) {
+        const faixa = commissionScales.find(f => receitaTotal <= f.ateValor) || commissionScales[commissionScales.length - 1];
+        percentualComissao = faixa ? faixa.percentual : 0;
+    }
+
+    const salaryPendingDetails = [];
+    for (const emp of employees) {
+        const totalAlreadyPaid = expenseTransactions
+            .filter(t => t.description && t.description.includes(`Salário: ${emp.nome}`))
+            .reduce((acc, t) => acc + (t.amount || 0), 0);
+
+        const comissao = receitaTotal * percentualComissao;
+        const totalExpected = (emp.salarioFixo || 0) + (emp.va || 0) + (emp.vt || 0) + comissao;
+        if (totalAlreadyPaid < totalExpected - 0.01) {
+            salaryPendingDetails.push({
+                id: emp.id,
+                descricao: `Salário: ${emp.nome} (Restante)`,
+                valor: round2(totalExpected - totalAlreadyPaid),
+                totalEsperado: round2(totalExpected),
+                jaPago: round2(totalAlreadyPaid),
+                tipo: 'salario'
+            });
+        }
+    }
+    const salaryPending = salaryPendingDetails.reduce((acc, p) => acc + p.valor, 0);
+
+    const despesaTotal = expensesFromTransactions + monitorPaid + externalRentalsExpense;
+    const pendingTotal = monitorPending + fixedPending + salaryPending;
+
+    return {
+        periodo: { mes: m, ano: y, inicio: startStr, fim: endStr },
+        receitas: {
+            total: round2(receitaTotal),
+            eventos: round2(receitaEventos),
+            receitasManuais: round2(receitaManual),
+            quantidadeEventosAtivos: eventosDoMes.length
+        },
+        despesasRealizadas: {
+            total: round2(despesaTotal),
+            transacoes: round2(expensesFromTransactions),
+            monitoresPagos: round2(monitorPaid),
+            locacoesExternas: round2(externalRentalsExpense)
+        },
+        saldoRealizado: round2(receitaTotal - despesaTotal),
+        pendentes: {
+            total: round2(pendingTotal),
+            monitores: round2(monitorPending),
+            contasFixas: round2(fixedPending),
+            salarios: round2(salaryPending),
+            itens: [...monitorPendingDetails, ...fixedPendingDetails, ...salaryPendingDetails]
+        },
+        saldoProjetado: round2(receitaTotal - despesaTotal - pendingTotal),
+        recebimentosEventos: Array.from(recebimentosMap.values())
+            .map(r => ({ status: r.status, quantidade: r.quantidade, valor: round2(r.valor) }))
+            .sort((a, b) => b.valor - a.valor),
+        despesasPorCategoria: Array.from(categoryMap.values())
+            .map(c => ({ categoria: c.categoria, quantidade: c.quantidade, valor: round2(c.valor) }))
+            .sort((a, b) => b.valor - a.valor)
+    };
+}
+
+/**
+ * Lista lançamentos financeiros (receitas e despesas) no período, sem comprovantes nem dados bancários.
+ */
+async function listFinanceTransactions({ inicio, fim, tipo, categoria, limite } = {}) {
+    const range = resolveDateRange(inicio, fim, { defaultToCurrentMonth: true });
+
+    let normalizedType;
+    if (tipo && String(tipo).trim() && String(tipo).trim().toUpperCase() !== 'ALL') {
+        const up = String(tipo).trim().toUpperCase();
+        if (!['REVENUE', 'EXPENSE'].includes(up)) {
+            throw httpError(400, 'Parâmetro "tipo" inválido (use REVENUE, EXPENSE ou ALL).');
+        }
+        normalizedType = up;
+    }
+
+    let take = 100;
+    if (limite !== undefined && limite !== '') {
+        const parsed = parseInt(limite, 10);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 200) {
+            throw httpError(400, 'Parâmetro "limite" inválido (use 1 a 200).');
+        }
+        take = parsed;
+    }
+
+    const where = {
+        date: { gte: range.inicio, lte: range.fim },
+        ...(normalizedType ? { type: normalizedType } : {}),
+        ...(categoria && String(categoria).trim() ? { category: String(categoria).trim() } : {})
+    };
+
+    const rows = await prisma.transaction.findMany({
+        where,
+        include: {
+            account: { select: { name: true, bank: true } }
+        },
+        orderBy: { date: 'desc' },
+        take
+    });
+
+    return {
+        periodo: { inicio: range.inicio, fim: range.fim },
+        total: rows.length,
+        lancamentos: rows.map(t => ({
+            id: t.id,
+            data: t.date,
+            tipo: t.type,
+            descricao: t.description,
+            valor: round2(t.amount),
+            categoria: t.category || null,
+            formaPagamento: t.paymentMethod || null,
+            detalhe: t.expenseDetail || null,
+            declaradoPor: t.declaredBy || null,
+            eventoId: t.eventId ?? null,
+            conta: t.account ? { nome: t.account.name, banco: t.account.bank } : null
+        }))
+    };
+}
+
+/**
+ * Lista contas fixas e indica se estão ativas e pagas no mês consultado.
+ */
+async function listFixedExpenses({ mes, ano } = {}) {
+    const { mes: m, ano: y, inicio: startStr, fim: endStr, monthStr } = resolveMonthYear(mes, ano);
+
+    const [fixedExpenses, expenseTransactions] = await Promise.all([
+        prisma.fixedExpense.findMany({ orderBy: { dueDay: 'asc' } }),
+        prisma.transaction.findMany({
+            where: { type: 'EXPENSE', date: { gte: startStr, lte: endStr } },
+            select: { description: true }
+        })
+    ]);
+
+    const contas = fixedExpenses.map(fe => {
+        const ativaNoMes = isFixedExpenseActiveInMonth(fe, y, m, monthStr);
+        const pagoNoMes = ativaNoMes && expenseTransactions.some(t =>
+            t.description && t.description.includes(fe.description) && t.description.includes('[Conta Fixa]')
+        );
+        const datasParcelasNoMes = parseInstallmentDatesFE(fe).filter(d => (d || '').slice(0, 7) === monthStr);
+
+        return {
+            id: fe.id,
+            descricao: fe.description,
+            valor: round2(fe.amount),
+            diaVencimento: fe.dueDay,
+            datasParcelasNoMes,
+            categoria: fe.category,
+            recorrencia: fe.recurrenceType,
+            ativaNoMes,
+            pagoNoMes
+        };
+    });
+
+    const ativas = contas.filter(c => c.ativaNoMes);
+    return {
+        periodo: { mes: m, ano: y, inicio: startStr, fim: endStr },
+        totalAtivas: ativas.length,
+        totalValorAtivas: round2(ativas.reduce((acc, c) => acc + c.valor, 0)),
+        totalPendentesNoMes: round2(ativas.filter(c => !c.pagoNoMes).reduce((acc, c) => acc + c.valor, 0)),
+        contas
+    };
+}
+
+/**
+ * Lista pagamentos de monitores no período, sem comprovantes nem CPF.
+ */
+async function listMonitorPayments({ inicio, fim, status } = {}) {
+    const range = resolveDateRange(inicio, fim, { defaultToCurrentMonth: true });
+
+    let statusFilter;
+    if (status && String(status).trim() && String(status).trim().toLowerCase() !== 'todos') {
+        const s = String(status).trim();
+        if (!['Executado', 'Pendente'].includes(s)) {
+            throw httpError(400, 'Parâmetro "status" inválido (use Executado, Pendente ou todos).');
+        }
+        statusFilter = s;
+    }
+
+    const rows = await prisma.pagamentoMonitor.findMany({
+        where: {
+            data: { gte: range.inicio, lte: range.fim },
+            ...(statusFilter ? { statusPagamento: statusFilter } : {})
+        },
+        orderBy: [{ data: 'desc' }, { nome: 'asc' }]
+    });
+
+    const pagos = rows.filter(p => p.statusPagamento === 'Executado').reduce((acc, p) => acc + (p.pagamento || 0), 0);
+    const pendentes = rows.filter(p => p.statusPagamento !== 'Executado').reduce((acc, p) => acc + (p.pagamento || 0), 0);
+
+    return {
+        periodo: { inicio: range.inicio, fim: range.fim },
+        totalRegistros: rows.length,
+        totalPago: round2(pagos),
+        totalPendente: round2(pendentes),
+        pagamentos: rows.map(p => ({
+            id: p.id,
+            data: p.data,
+            dataPagamento: p.dataPagamento || null,
+            monitorNome: p.nome,
+            tipo: p.tipo,
+            descricao: p.descricao || null,
+            valorBase: round2(p.valorBase),
+            adicional: round2(p.adicional),
+            horasExtras: round2(p.horasExtras),
+            indicacoes: p.indicacoes || 0,
+            total: round2(p.pagamento),
+            statusPagamento: p.statusPagamento,
+            foiMotorista: Boolean(p.foiMotorista),
+            eventoId: p.eventoId || null,
+            observacoes: p.observacoes || null
+        }))
+    };
+}
+
+const MAX_RECEIPT_BYTES = 15 * 1024 * 1024;
+const FORMAS_PAGAMENTO_PADRAO = ['PIX', 'Cartão de Crédito', 'Cartão de Débito', 'Dinheiro', 'Boleto', 'Transferência'];
+const DETALHES_GASTO_PADRAO = ['Diesel', 'Gasolina', 'Etanol', 'Marmitex', 'Lanche', 'Outros'];
+
+function normalizeStr(s) {
+    return String(s || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim();
+}
+
+function parseBooleanFlag(v, defaultValue = false) {
+    if (v === undefined || v === null || v === '') return defaultValue;
+    if (typeof v === 'boolean') return v;
+    const s = String(v).trim().toLowerCase();
+    if (s === 'true' || s === '1' || s === 'sim') return true;
+    if (s === 'false' || s === '0' || s === 'nao' || s === 'não') return false;
+    return defaultValue;
+}
+
+function detectMimeFromMagicBytes(buf, fallbackMime = '', originalname = '') {
+    if (buf && buf.length >= 12) {
+        if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+        if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+        if (buf.slice(0, 4).toString('ascii') === '%PDF') return 'application/pdf';
+        if (buf.slice(0, 4).toString('ascii') === 'RIFF' && buf.slice(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+        const ftyp = buf.slice(4, 12).toString('ascii');
+        if (ftyp.startsWith('ftyp')) {
+            const brand = buf.slice(8, 12).toString('ascii').toLowerCase();
+            if (brand === 'heic' || brand === 'heix' || brand === 'mif1' || brand === 'msf1') return 'image/heic';
+            if (brand === 'avif' || brand === 'avis') return 'image/avif';
+        }
+    }
+    return normalizeReceiptMime(fallbackMime, originalname);
+}
+
+function inferFilenameFromMime(mime) {
+    const map = {
+        'image/jpeg': 'comprovante.jpg',
+        'image/png': 'comprovante.png',
+        'image/webp': 'comprovante.webp',
+        'image/avif': 'comprovante.avif',
+        'image/heic': 'comprovante.heic',
+        'image/heif': 'comprovante.heif',
+        'application/pdf': 'comprovante.pdf'
+    };
+    return map[mime] || 'comprovante.jpg';
+}
+
+/**
+ * Normaliza e valida comprovante enviado via multipart (multer) ou JSON base64.
+ * Rejeita arquivos vazios, > 15 MB, base64 inválido ou MIME fora de ALLOWED_RECEIPT_MIME.
+ */
+function normalizeUploadedReceiptFile(file, base64Payload) {
+    let buffer = null;
+    let rawMime = '';
+    let originalname = '';
+
+    if (file && file.buffer) {
+        buffer = file.buffer;
+        rawMime = file.mimetype || '';
+        originalname = file.originalname || '';
+    } else if (base64Payload && base64Payload.comprovanteBase64) {
+        let b64 = String(base64Payload.comprovanteBase64).trim();
+        const dataUrlMatch = /^data:([^;]+);base64,(.+)$/is.exec(b64);
+        if (dataUrlMatch) {
+            rawMime = rawMime || dataUrlMatch[1];
+            b64 = dataUrlMatch[2];
+        }
+        b64 = b64.replace(/\s+/g, '');
+        if (!b64 || b64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) {
+            throw httpError(400, 'Conteúdo "comprovanteBase64" inválido.');
+        }
+        buffer = Buffer.from(b64, 'base64');
+        if (base64Payload.comprovanteMimeType) rawMime = String(base64Payload.comprovanteMimeType).trim();
+        if (base64Payload.comprovanteNomeArquivo) originalname = String(base64Payload.comprovanteNomeArquivo).trim().slice(0, 180);
+    } else {
+        return null;
+    }
+
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+        throw httpError(400, 'O arquivo de comprovante está vazio.');
+    }
+    if (buffer.length > MAX_RECEIPT_BYTES) {
+        throw httpError(400, 'Comprovante muito grande (máximo de 15 MB).');
+    }
+
+    const mime = detectMimeFromMagicBytes(buffer, rawMime, originalname);
+    if (!ALLOWED_RECEIPT_MIME.includes(mime)) {
+        throw httpError(400, `Formato de comprovante não suportado (${mime || 'desconhecido'}). Envie imagem (JPG, PNG, WebP, HEIC) ou PDF.`);
+    }
+
+    return {
+        buffer,
+        mimetype: mime,
+        originalname: originalname || inferFilenameFromMime(mime)
+    };
+}
+
+function formatMuseExpense(t) {
+    return {
+        id: t.id,
+        data: t.date,
+        tipo: t.type,
+        descricao: t.description,
+        valor: round2(t.amount),
+        categoria: t.category || null,
+        formaPagamento: t.paymentMethod || null,
+        detalhe: t.expenseDetail || null,
+        declaradoPor: t.declaredBy || null,
+        eventoId: t.eventId ?? null,
+        conta: t.account ? { nome: t.account.name, banco: t.account.bank } : null,
+        temComprovante: Boolean(t.receiptUrl)
+    };
+}
+
+/**
+ * Retorna categorias, contas (sem agência/número) e opções válidas para lançar gastos.
+ */
+async function getFinanceOptions() {
+    const [categories, accounts] = await Promise.all([
+        prisma.expenseCategory.findMany({ orderBy: { name: 'asc' } }),
+        prisma.bankAccount.findMany({ orderBy: { name: 'asc' } })
+    ]);
+
+    return {
+        categoriasGastos: categories.map(c => ({ id: c.id, nome: c.name })),
+        contas: accounts.map(a => ({ id: a.id, nome: a.name, banco: a.bank, tipo: a.type })),
+        formasPagamento: FORMAS_PAGAMENTO_PADRAO,
+        detalhesGasto: DETALHES_GASTO_PADRAO
+    };
+}
+
+/**
+ * Verifica duplicidade de gasto por código de autenticação ou por valor + data próxima.
+ */
+async function checkExpenseDuplicate({ authCode, amount, date }) {
+    if (authCode) {
+        const [exactTx, exactMon] = await Promise.all([
+            prisma.transaction.findFirst({
+                where: { receiptAuthCode: authCode },
+                select: { id: true, date: true, description: true, amount: true, category: true }
+            }),
+            prisma.pagamentoMonitor.findFirst({
+                where: { receiptAuthCode: authCode },
+                select: { id: true, data: true, nome: true, pagamento: true, descricao: true }
+            })
+        ]);
+
+        if (exactTx) {
+            return {
+                nivel: 'exato',
+                destino: 'gasto',
+                mensagem: 'Este comprovante (mesmo código de autenticação) já foi lançado em Gastos.',
+                existente: {
+                    id: exactTx.id,
+                    data: exactTx.date,
+                    descricao: exactTx.description,
+                    valor: round2(exactTx.amount),
+                    categoria: exactTx.category || null
+                }
+            };
+        }
+
+        if (exactMon) {
+            return {
+                nivel: 'exato',
+                destino: 'monitor',
+                mensagem: 'Este comprovante (mesmo código de autenticação) já foi lançado em Pagamentos de Monitores.',
+                existente: {
+                    id: exactMon.id,
+                    data: exactMon.data,
+                    descricao: `Monitor: ${exactMon.nome}${exactMon.descricao ? ' — ' + exactMon.descricao : ''}`,
+                    valor: round2(exactMon.pagamento),
+                    categoria: null
+                }
+            };
+        }
+    }
+
+    if (amount != null && Number.isFinite(amount) && date && isIsoDate(date)) {
+        const dateMin = addDaysIso(date, -1);
+        const dateMax = addDaysIso(date, 1);
+        const candidates = await prisma.transaction.findMany({
+            where: {
+                type: 'EXPENSE',
+                date: { gte: dateMin, lte: dateMax },
+                amount: { gte: amount - 0.01, lte: amount + 0.01 }
+            },
+            orderBy: { date: 'desc' },
+            take: 3,
+            select: { id: true, date: true, description: true, amount: true, category: true }
+        });
+
+        if (candidates.length > 0) {
+            const first = candidates[0];
+            return {
+                nivel: 'possivel',
+                destino: 'gasto',
+                mensagem: 'Já existe um gasto com o mesmo valor próximo desta data. Confira para não duplicar.',
+                existente: {
+                    id: first.id,
+                    data: first.date,
+                    descricao: first.description,
+                    valor: round2(first.amount),
+                    categoria: first.category || null
+                }
+            };
+        }
+    }
+
+    return null;
+}
+
+/**
+ * Lê e extrai dados de um comprovante com IA (dry-run, sem gravar no banco nem fazer upload).
+ */
+async function analyzeReceiptForMuse({ file, base64Payload, descricao } = {}) {
+    const validatedFile = normalizeUploadedReceiptFile(file, base64Payload);
+    if (!validatedFile) {
+        throw httpError(400, 'Envie uma foto, print ou PDF do comprovante.');
+    }
+
+    if (!AIService.isConfigured()) {
+        throw httpError(503, 'Leitura automática de comprovante (GEMINI_API_KEY) não configurada no servidor.');
+    }
+
+    const [categories, accounts, vehicles] = await Promise.all([
+        prisma.expenseCategory.findMany({ orderBy: { name: 'asc' } }),
+        prisma.bankAccount.findMany({ orderBy: { name: 'asc' } }),
+        prisma.vehicle.findMany({ where: { active: true }, orderBy: { name: 'asc' } }).catch(() => [])
+    ]);
+
+    const hint = descricao ? String(descricao).trim().slice(0, 500) : '';
+    const aiResult = await AIService.parseReceipt({
+        buffer: validatedFile.buffer,
+        mimetype: validatedFile.mimetype,
+        originalname: validatedFile.originalname,
+        hint,
+        targetHint: 'gasto',
+        categories,
+        accounts,
+        vehicles,
+        monitors: [],
+        pendingMonitorPayments: [],
+        userName: 'Muse',
+        todayIso: getTodaySaoPaulo()
+    });
+
+    const parsed = aiResult.parsed;
+    const duplicado = await checkExpenseDuplicate({
+        authCode: parsed.authCode,
+        amount: parsed.amount,
+        date: parsed.date
+    });
+
+    return {
+        dadosExtraidos: {
+            descricao: parsed.description || null,
+            valor: parsed.amount ?? null,
+            data: parsed.date || null,
+            categoria: parsed.category || null,
+            formaPagamento: parsed.paymentMethod || null,
+            contaSugeridaId: parsed.suggestedAccountId || null,
+            detalhe: parsed.expenseDetail || null,
+            codigoAutenticacao: parsed.authCode || null,
+            observacoes: parsed.notes || null
+        },
+        duplicado
+    };
+}
+
+/**
+ * Lança um novo gasto (type: 'EXPENSE') no financeiro a partir do Muse,
+ * com suporte opcional a comprovante (multipart ou base64), leitura IA,
+ * idempotência e proteção anti-duplicidade.
+ */
+async function createExpenseFromMuse({ file, payload = {} } = {}) {
+    const validatedFile = normalizeUploadedReceiptFile(file, payload);
+    const forcarDuplicado = parseBooleanFlag(payload.forcarDuplicado, false);
+
+    const rawIdemKey = payload.chaveIdempotencia ?? payload.idempotencyKey;
+    const chaveIdempotencia = rawIdemKey !== undefined && rawIdemKey !== null
+        ? String(rawIdemKey).trim().slice(0, 120)
+        : '';
+
+    let txId = null;
+    if (chaveIdempotencia) {
+        txId = 'muse_' + crypto.createHash('sha256').update(chaveIdempotencia).digest('hex').slice(0, 24);
+        const existing = await prisma.transaction.findUnique({
+            where: { id: txId },
+            include: { account: { select: { name: true, bank: true } } }
+        });
+        if (existing) {
+            return {
+                jaExistia: true,
+                comprovanteAnexado: Boolean(existing.receiptUrl),
+                avisoStorage: null,
+                extraidoPorIA: false,
+                lancamento: formatMuseExpense(existing)
+            };
+        }
+    }
+
+    const rawDescricao = (payload.descricao ?? payload.description ?? '').toString().trim();
+    const rawValor = payload.valor ?? payload.amount;
+    const hasExplicitValue = rawValor !== undefined && rawValor !== null && String(rawValor).trim() !== '';
+
+    const shouldParseWithAI = validatedFile
+        ? parseBooleanFlag(payload.extrairComIA, !hasExplicitValue)
+        : false;
+
+    const [categories, accounts] = await Promise.all([
+        prisma.expenseCategory.findMany({ orderBy: { name: 'asc' } }),
+        prisma.bankAccount.findMany({ orderBy: { name: 'asc' } })
+    ]);
+
+    let parsed = null;
+    if (shouldParseWithAI && validatedFile) {
+        if (!AIService.isConfigured()) {
+            if (!hasExplicitValue) {
+                throw httpError(503, 'Leitura automática de comprovante (GEMINI_API_KEY) não configurada no servidor. Informe valor e descrição manualmente.');
+            }
+        } else {
+            const vehicles = await prisma.vehicle.findMany({ where: { active: true }, orderBy: { name: 'asc' } }).catch(() => []);
+            const aiResult = await AIService.parseReceipt({
+                buffer: validatedFile.buffer,
+                mimetype: validatedFile.mimetype,
+                originalname: validatedFile.originalname,
+                hint: rawDescricao.slice(0, 500),
+                targetHint: 'gasto',
+                categories,
+                accounts,
+                vehicles,
+                monitors: [],
+                pendingMonitorPayments: [],
+                userName: 'Muse',
+                todayIso: getTodaySaoPaulo()
+            });
+            parsed = aiResult.parsed;
+        }
+    }
+
+    // Valor: explícito sempre vence o extraído pela IA
+    let valor = null;
+    if (hasExplicitValue) {
+        const strVal = String(rawValor).trim();
+        const normalizedVal = /^\d+,\d{1,2}$/.test(strVal) ? strVal.replace(',', '.') : strVal;
+        valor = Number(normalizedVal);
+    } else if (parsed && parsed.amount != null) {
+        valor = Number(parsed.amount);
+    }
+    if (!Number.isFinite(valor) || valor <= 0 || valor > 1000000) {
+        throw httpError(400, 'Informe um valor válido para o gasto (maior que zero e até 1.000.000).');
+    }
+    valor = round2(valor);
+
+    // Descrição: preserva a descrição enviada pelo usuário se preenchida
+    const descricaoFinal = (rawDescricao || (parsed?.description ? String(parsed.description).trim() : '')).slice(0, 300);
+    if (!descricaoFinal) {
+        throw httpError(400, 'Informe uma descrição para o gasto.');
+    }
+
+    // Data
+    const rawData = payload.data ?? payload.date;
+    let dataFinal;
+    if (rawData !== undefined && rawData !== null && String(rawData).trim() !== '') {
+        const trimmedDate = String(rawData).trim();
+        if (!isIsoDate(trimmedDate)) {
+            throw httpError(400, 'Parâmetro "data" inválido. Use o formato YYYY-MM-DD.');
+        }
+        dataFinal = trimmedDate;
+    } else {
+        dataFinal = (parsed?.date && isIsoDate(parsed.date)) ? parsed.date : getTodaySaoPaulo();
+    }
+
+    // Categoria
+    const rawCategoria = (payload.categoria ?? payload.category ?? parsed?.category ?? '').toString().trim();
+    let categoriaFinal = 'Outros';
+    if (rawCategoria) {
+        const normCat = normalizeStr(rawCategoria);
+        const matchCat = categories.find(c => normalizeStr(c.name) === normCat)
+            || categories.find(c => normalizeStr(c.name).includes(normCat) || normCat.includes(normalizeStr(c.name)));
+        categoriaFinal = matchCat ? matchCat.name : rawCategoria.slice(0, 80);
+    }
+
+    // Conta bancária
+    const rawContaId = (payload.contaId ?? payload.accountId ?? '').toString().trim();
+    const rawContaNome = (payload.contaNome ?? '').toString().trim();
+    let accountIdFinal = null;
+    if (rawContaId) {
+        const acc = accounts.find(a => a.id === rawContaId);
+        if (!acc) throw httpError(400, 'Conta bancária informada (contaId) não encontrada.');
+        accountIdFinal = acc.id;
+    } else if (rawContaNome) {
+        const normAcc = normalizeStr(rawContaNome);
+        const acc = accounts.find(a => normalizeStr(a.name) === normAcc)
+            || accounts.find(a => normalizeStr(a.name).includes(normAcc));
+        if (!acc) throw httpError(400, 'Conta bancária informada (contaNome) não encontrada.');
+        accountIdFinal = acc.id;
+    } else if (parsed?.suggestedAccountId && accounts.some(a => a.id === parsed.suggestedAccountId)) {
+        accountIdFinal = parsed.suggestedAccountId;
+    }
+
+    // Forma de pagamento, detalhe, declarante
+    const formaPagamentoFinal = (payload.formaPagamento ?? payload.paymentMethod ?? parsed?.paymentMethod ?? '').toString().trim().slice(0, 60) || null;
+    const detalheFinal = (payload.detalhe ?? payload.expenseDetail ?? parsed?.expenseDetail ?? '').toString().trim().slice(0, 80) || null;
+    const declaradoPorFinal = (payload.declaradoPor ?? payload.declaredBy ?? 'Muse').toString().trim().slice(0, 120) || 'Muse';
+
+    // Evento vinculado (opcional)
+    const rawEventoId = payload.eventoId ?? payload.eventId;
+    let eventoIdFinal = null;
+    if (rawEventoId !== undefined && rawEventoId !== null && String(rawEventoId).trim() !== '') {
+        const evNum = parseFloat(rawEventoId);
+        if (!Number.isFinite(evNum)) {
+            throw httpError(400, 'Parâmetro "eventoId" inválido.');
+        }
+        const evExists = await prisma.event.findUnique({ where: { id: evNum }, select: { id: true } });
+        if (!evExists) {
+            throw httpError(400, 'Evento vinculado (eventoId) não encontrado.');
+        }
+        eventoIdFinal = evNum;
+    }
+
+    const rawAuthCode = payload.codigoAutenticacao ?? payload.receiptAuthCode ?? parsed?.authCode ?? '';
+    const receiptAuthCode = String(rawAuthCode).trim().slice(0, 120) || null;
+
+    // Checagem anti-duplicidade ANTES de fazer upload ou gravar no banco
+    if (!forcarDuplicado) {
+        const dup = await checkExpenseDuplicate({
+            authCode: receiptAuthCode,
+            amount: valor,
+            date: dataFinal
+        });
+        if (dup) {
+            const err = httpError(409, dup.mensagem);
+            err.duplicado = dup;
+            throw err;
+        }
+    }
+
+    // Upload do comprovante para o Firebase Storage
+    let uploadResult = null;
+    if (validatedFile) {
+        uploadResult = await uploadReceipt({
+            file: validatedFile,
+            user: { name: 'Muse (API)', email: 'muse@api.local' }
+        });
+    }
+    const receiptUrl = uploadResult?.url || null;
+
+    const finalId = txId || (`muse_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`);
+    const created = await prisma.transaction.create({
+        data: {
+            id: finalId,
+            description: descricaoFinal,
+            amount: valor,
+            type: 'EXPENSE',
+            date: dataFinal,
+            category: categoriaFinal,
+            paymentMethod: formaPagamentoFinal,
+            accountId: accountIdFinal,
+            declaredBy: declaradoPorFinal,
+            expenseDetail: detalheFinal,
+            eventId: eventoIdFinal,
+            receiptUrl,
+            receiptAuthCode,
+            createdBy: 'Muse (API)'
+        },
+        include: {
+            account: { select: { name: true, bank: true } }
+        }
+    });
+
+    try {
+        Promise.resolve(logAudit({
+            entityType: 'Transaction',
+            entityId: created.id,
+            action: 'CREATE',
+            user: { id: 'muse-api', name: 'Muse (API)', email: 'muse@api.local' },
+            snapshot: {
+                id: created.id,
+                date: created.date,
+                description: created.description,
+                amount: created.amount,
+                category: created.category,
+                accountId: created.accountId,
+                hasReceipt: Boolean(receiptUrl),
+                source: 'muse-api'
+            }
+        })).catch(err => console.error('[muse][audit] erro silencioso:', err));
+    } catch (err) {
+        console.error('[muse][audit] falha síncrona:', err);
+    }
+
+    return {
+        jaExistia: false,
+        comprovanteAnexado: Boolean(receiptUrl),
+        avisoStorage: uploadResult?.warning || null,
+        extraidoPorIA: Boolean(parsed),
+        lancamento: formatMuseExpense(created)
+    };
+}
+
+module.exports = {
+    MAX_RANGE_DAYS,
+    getTodaySaoPaulo,
+    resolveDateRange,
+    resolveMonthYear,
+    formatMuseEvent,
+    listAgenda,
+    getAgendaById,
+    checkAvailability,
+    listToys,
+    getFinanceSummary,
+    listFinanceTransactions,
+    listFixedExpenses,
+    listMonitorPayments,
+    getFinanceOptions,
+    analyzeReceiptForMuse,
+    createExpenseFromMuse
+};

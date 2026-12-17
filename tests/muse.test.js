@@ -1,0 +1,612 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const path = require('node:path');
+
+// --- Mocks isolados em memória (antes de carregar MuseService / EventService) ---
+
+const prismaClientPath = require.resolve('../prisma/client');
+const receiptServicePath = require.resolve('../services/ReceiptUploadService');
+const aiServicePath = require.resolve('../services/AIService');
+const auditServicePath = require.resolve('../services/audit');
+
+const realReceiptService = require('../services/ReceiptUploadService');
+
+const mockState = {
+    events: [],
+    toys: [],
+    transactions: [],
+    monitorPayments: [],
+    fixedExpenses: [],
+    employees: [],
+    commissionScales: [],
+    expenseCategories: [],
+    bankAccounts: [],
+    vehicles: [],
+    auditLogs: [],
+    uploadCalls: [],
+    aiParseCalls: [],
+    aiConfigured: true,
+    aiParsedResponse: null,
+    uploadResult: { url: 'https://storage.googleapis.com/bucket/comprovantes/2026-12/rec-mock.png', storagePath: 'comprovantes/2026-12/rec-mock.png' }
+};
+
+const mockPrisma = {
+    event: {
+        findMany: async () => mockState.events,
+        findUnique: async ({ where }) => {
+            if (where.id !== undefined) return mockState.events.find(e => e.id === where.id) || null;
+            if (where.code !== undefined) return mockState.events.find(e => e.code === where.code) || null;
+            return null;
+        }
+    },
+    toy: {
+        findMany: async () => mockState.toys
+    },
+    transaction: {
+        findMany: async ({ where, take } = {}) => {
+            let list = mockState.transactions.slice();
+            if (where?.type) list = list.filter(t => t.type === where.type);
+            if (where?.date?.gte) list = list.filter(t => t.date >= where.date.gte);
+            if (where?.date?.lte) list = list.filter(t => t.date <= where.date.lte);
+            if (where?.amount?.gte !== undefined) list = list.filter(t => t.amount >= where.amount.gte);
+            if (where?.amount?.lte !== undefined) list = list.filter(t => t.amount <= where.amount.lte);
+            if (where?.category) list = list.filter(t => t.category === where.category);
+            if (take) list = list.slice(0, take);
+            return list;
+        },
+        findFirst: async ({ where } = {}) => {
+            if (where?.receiptAuthCode) {
+                return mockState.transactions.find(t => t.receiptAuthCode === where.receiptAuthCode) || null;
+            }
+            return null;
+        },
+        findUnique: async ({ where } = {}) => {
+            return mockState.transactions.find(t => t.id === where?.id) || null;
+        },
+        create: async ({ data }) => {
+            const acc = data.accountId
+                ? mockState.bankAccounts.find(a => a.id === data.accountId) || null
+                : null;
+            const created = {
+                ...data,
+                account: acc ? { name: acc.name, bank: acc.bank } : null
+            };
+            mockState.transactions.push(created);
+            return created;
+        }
+    },
+    pagamentoMonitor: {
+        findMany: async ({ where } = {}) => {
+            let list = mockState.monitorPayments.slice();
+            if (where?.data?.gte) list = list.filter(p => p.data >= where.data.gte);
+            if (where?.data?.lte) list = list.filter(p => p.data <= where.data.lte);
+            if (where?.statusPagamento) list = list.filter(p => p.statusPagamento === where.statusPagamento);
+            return list;
+        },
+        findFirst: async ({ where } = {}) => {
+            if (where?.receiptAuthCode) {
+                return mockState.monitorPayments.find(p => p.receiptAuthCode === where.receiptAuthCode) || null;
+            }
+            return null;
+        }
+    },
+    fixedExpense: {
+        findMany: async () => mockState.fixedExpenses
+    },
+    funcionario: {
+        findMany: async () => mockState.employees
+    },
+    faixaComissao: {
+        findMany: async () => mockState.commissionScales
+    },
+    expenseCategory: {
+        findMany: async () => mockState.expenseCategories
+    },
+    bankAccount: {
+        findMany: async () => mockState.bankAccounts
+    },
+    vehicle: {
+        findMany: async () => mockState.vehicles
+    }
+};
+
+require.cache[prismaClientPath] = {
+    id: prismaClientPath,
+    filename: prismaClientPath,
+    loaded: true,
+    exports: mockPrisma
+};
+
+require.cache[receiptServicePath] = {
+    id: receiptServicePath,
+    filename: receiptServicePath,
+    loaded: true,
+    exports: {
+        ALLOWED_RECEIPT_MIME: realReceiptService.ALLOWED_RECEIPT_MIME,
+        normalizeReceiptMime: realReceiptService.normalizeReceiptMime,
+        uploadReceipt: async (args) => {
+            mockState.uploadCalls.push(args);
+            return mockState.uploadResult;
+        }
+    }
+};
+
+require.cache[aiServicePath] = {
+    id: aiServicePath,
+    filename: aiServicePath,
+    loaded: true,
+    exports: {
+        isConfigured: () => mockState.aiConfigured,
+        parseReceipt: async (args) => {
+            mockState.aiParseCalls.push(args);
+            return { parsed: mockState.aiParsedResponse };
+        }
+    }
+};
+
+require.cache[auditServicePath] = {
+    id: auditServicePath,
+    filename: auditServicePath,
+    loaded: true,
+    exports: {
+        logAudit: async (entry) => {
+            mockState.auditLogs.push(entry);
+        },
+        computeChanges: () => null
+    }
+};
+
+const {
+    authenticateMuse,
+    requireMuseScope,
+    restrictMuseMethods,
+    hashApiKey
+} = require('../middleware/museAuth');
+const MuseService = require('../services/MuseService');
+
+function makeRes() {
+    return {
+        statusCode: 200,
+        headers: {},
+        body: null,
+        set(k, v) { this.headers[k.toLowerCase()] = v; },
+        status(code) { this.statusCode = code; return this; },
+        json(payload) { this.body = payload; return this; }
+    };
+}
+
+function resetMocks() {
+    mockState.events = [];
+    mockState.toys = [];
+    mockState.transactions = [];
+    mockState.monitorPayments = [];
+    mockState.fixedExpenses = [];
+    mockState.employees = [];
+    mockState.commissionScales = [];
+    mockState.expenseCategories = [
+        { id: 'gc-2', name: 'Combustível' },
+        { id: 'gc-4', name: 'Alimentação' },
+        { id: 'gc-8', name: 'Outros' }
+    ];
+    mockState.bankAccounts = [
+        { id: 'acc-1', name: 'Conta Principal', bank: 'Inter', type: 'Corrente', agency: '0001', number: '99999-1' }
+    ];
+    mockState.vehicles = [{ id: 1, name: 'Hilux Branca', plate: 'ABC-1234', active: true }];
+    mockState.auditLogs = [];
+    mockState.uploadCalls = [];
+    mockState.aiParseCalls = [];
+    mockState.aiConfigured = true;
+    mockState.aiParsedResponse = {
+        description: 'Abastecimento Posto Central — 40 L',
+        amount: 240.5,
+        date: '2026-12-17',
+        category: 'Combustível',
+        paymentMethod: 'PIX',
+        suggestedAccountId: 'acc-1',
+        expenseDetail: 'Diesel',
+        authCode: 'E2E123456789',
+        notes: null
+    };
+    mockState.uploadResult = {
+        url: 'https://storage.googleapis.com/bucket/comprovantes/2026-12/rec-mock.png',
+        storagePath: 'comprovantes/2026-12/rec-mock.png'
+    };
+}
+
+// PNG 1x1 válido (magic bytes 89 50 4E 47)
+const VALID_PNG_BASE64 = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52
+]).toString('base64');
+
+test('middleware/museAuth: fail-closed, autenticação, escopos e restrição de métodos', () => {
+    const prevHash = process.env.MUSE_API_KEY_HASH;
+    const prevKey = process.env.MUSE_API_KEY;
+    const prevScopes = process.env.MUSE_API_SCOPES;
+
+    try {
+        delete process.env.MUSE_API_KEY_HASH;
+        delete process.env.MUSE_API_KEY;
+
+        // 1. Sem env -> 503
+        {
+            const req = { headers: {}, query: {} };
+            const res = makeRes();
+            let called = false;
+            authenticateMuse(req, res, () => { called = true; });
+            assert.equal(called, false);
+            assert.equal(res.statusCode, 503);
+            assert.equal(res.headers['cache-control'], 'no-store');
+        }
+
+        const secret = 'af_muse_teste_super_secreto';
+        process.env.MUSE_API_KEY_HASH = hashApiKey(secret);
+        process.env.MUSE_API_SCOPES = 'agenda:read,finance:read';
+
+        // 2. Sem header -> 401
+        {
+            const req = { headers: {}, query: {} };
+            const res = makeRes();
+            authenticateMuse(req, res, () => {});
+            assert.equal(res.statusCode, 401);
+        }
+
+        // 3. Chave na URL -> 401
+        {
+            const req = { headers: { authorization: `Bearer ${secret}` }, query: { api_key: secret } };
+            const res = makeRes();
+            authenticateMuse(req, res, () => {});
+            assert.equal(res.statusCode, 401);
+        }
+
+        // 4. Chave errada -> 401
+        {
+            const req = { headers: { authorization: 'Bearer errada' }, query: {} };
+            const res = makeRes();
+            authenticateMuse(req, res, () => {});
+            assert.equal(res.statusCode, 401);
+        }
+
+        // 5. Authorization: Bearer válido + escopo
+        {
+            const req = { headers: { authorization: `Bearer ${secret}` }, query: {} };
+            const res = makeRes();
+            let ok = false;
+            authenticateMuse(req, res, () => { ok = true; });
+            assert.equal(ok, true);
+            assert.equal(req.museScopes.has('agenda:read'), true);
+            assert.equal(req.museScopes.has('finance:write'), false);
+
+            const res403 = makeRes();
+            let writeOk = false;
+            requireMuseScope('finance:write')(req, res403, () => { writeOk = true; });
+            assert.equal(writeOk, false);
+            assert.equal(res403.statusCode, 403);
+        }
+
+        // 6. X-API-Key válido + finance:write
+        {
+            process.env.MUSE_API_SCOPES = 'agenda:read,finance:read,finance:write';
+            const req = { headers: { 'x-api-key': secret }, query: {} };
+            const res = makeRes();
+            let ok = false;
+            authenticateMuse(req, res, () => { ok = true; });
+            assert.equal(ok, true);
+            let writeOk = false;
+            requireMuseScope('finance:write')(req, makeRes(), () => { writeOk = true; });
+            assert.equal(writeOk, true);
+        }
+
+        // 7. restrictMuseMethods: GET ok, POST /financeiro/gastos ok, POST /agenda 405, DELETE 405
+        {
+            let nextCalled = false;
+            restrictMuseMethods({ method: 'GET', path: '/agenda' }, makeRes(), () => { nextCalled = true; });
+            assert.equal(nextCalled, true);
+
+            nextCalled = false;
+            restrictMuseMethods({ method: 'POST', path: '/financeiro/gastos' }, makeRes(), () => { nextCalled = true; });
+            assert.equal(nextCalled, true);
+
+            const resPostAgenda = makeRes();
+            restrictMuseMethods({ method: 'POST', path: '/agenda' }, resPostAgenda, () => {});
+            assert.equal(resPostAgenda.statusCode, 405);
+
+            const resDelete = makeRes();
+            restrictMuseMethods({ method: 'DELETE', path: '/financeiro/gastos' }, resDelete, () => {});
+            assert.equal(resDelete.statusCode, 405);
+        }
+    } finally {
+        if (prevHash === undefined) delete process.env.MUSE_API_KEY_HASH;
+        else process.env.MUSE_API_KEY_HASH = prevHash;
+        if (prevKey === undefined) delete process.env.MUSE_API_KEY;
+        else process.env.MUSE_API_KEY = prevKey;
+        if (prevScopes === undefined) delete process.env.MUSE_API_SCOPES;
+        else process.env.MUSE_API_SCOPES = prevScopes;
+    }
+});
+
+test('MuseService.formatMuseEvent: whitelist estrita sem vazar campos sensíveis', () => {
+    const rawEvent = {
+        id: 1700001,
+        code: 1042,
+        eventType: 'event',
+        status: 'cadastro_completo',
+        municipalityStatus: null,
+        date: '2026-12-20',
+        endDate: null,
+        excludedDates: null,
+        departureAt: '2026-12-20T12:00',
+        availableAt: '2026-12-20T20:00',
+        startTime: '14:00',
+        endTime: '18:00',
+        timeSlots: null,
+        contractedHours: 4,
+        clientName: 'Maria Silva',
+        clientType: 'PF',
+        clientPhone: '(62) 99999-1111',
+        clientPhoneBackup: '(62) 98888-2222',
+        clientCpf: '123.456.789-00',
+        clientRg: '9988776',
+        clientDob: '1990-05-10',
+        clientSocial: '@mariasilva',
+        cnpj: '11.222.333/0001-44',
+        repCpf: '000.111.222-33',
+        repName: 'João Rep',
+        repPhone: '(62) 97777-3333',
+        clientAddress: 'Rua das Flores, 123',
+        complemento: 'Quadra 4',
+        referencia: 'Perto da praça',
+        bairro: 'Centro',
+        cidade: 'Goiânia',
+        uf: 'GO',
+        cep: '74000-000',
+        pixKey: 'chave-pix-secreta',
+        contractFileUrl: 'https://storage.googleapis.com/contrato.pdf',
+        contractFileName: 'contrato.pdf',
+        contractPaymentTerms: '50% na assinatura',
+        signedIp: '177.1.2.3',
+        signedUserAgent: 'Mozilla/5.0',
+        isBirthday: true,
+        birthdayPersonName: 'Lucas',
+        birthdayPersonDob: '2020-12-20',
+        price: 1500,
+        subtotal: 1400,
+        deliveryFee: 100,
+        discountValue: 0,
+        discountType: null,
+        signalAmount: 500,
+        signalReceived: true,
+        paymentStatus: 'Parcial',
+        isTicketSale: false,
+        estimatedValue: null,
+        ticketNetTotal: null,
+        eventObservations: 'Montar na área coberta',
+        clientChangeNote: null,
+        monitor: 'Carlos',
+        items: [{ toyId: 10, quantity: 1, toy: { id: 10, name: 'Tobogã' } }],
+        externalRentals: [],
+        assignments: [{ monitorId: 'm1', papel: 'monitor', dia: null, horaChegadaGalpao: '11:30', monitor: { id: 'm1', nome: 'Ana Paula' } }],
+        route: { id: 5, baseCity: 'Aparecida de Goiânia-GO', departureAt: '2026-12-20T12:00', availableAt: '2026-12-20T20:00', vehicles: [{ vehicleName: 'Hilux', vehiclePlate: 'ABC-1234', hasTrailer: true }] }
+    };
+
+    const dto = MuseService.formatMuseEvent(rawEvent);
+    const serialized = JSON.stringify(dto);
+
+    // Campos autorizados presentes
+    assert.equal(dto.codigo, '#1042');
+    assert.equal(dto.cliente.nome, 'Maria Silva');
+    assert.equal(dto.cliente.telefone, '(62) 99999-1111');
+    assert.equal(dto.local.endereco, 'Rua das Flores, 123');
+    assert.equal(dto.financeiro.valorTotal, 1500);
+    assert.equal(dto.equipe.monitoresEscalados[0].nome, 'Ana Paula');
+
+    // Nenhum campo sensível vaza
+    for (const forbidden of ['123.456.789-00', '9988776', '1990-05-10', '@mariasilva', '11.222.333/0001-44', '000.111.222-33', 'chave-pix-secreta', 'contrato.pdf', '50% na assinatura', '177.1.2.3', 'Mozilla/5.0', '2020-12-20']) {
+        assert.equal(serialized.includes(forbidden), false, `Dado sensível vazou no DTO: ${forbidden}`);
+    }
+});
+
+test('MuseService.listAgenda: valida janela > 90 dias e detecta semEquipe e conflitosMonitor', async () => {
+    resetMocks();
+
+    await assert.rejects(
+        () => MuseService.listAgenda({ inicio: '2026-01-01', fim: '2026-06-01' }),
+        err => err.status === 400
+    );
+
+    mockState.toys = [{ id: 1, name: 'Cama Elástica', quantity: 2 }];
+    mockState.events = [
+        {
+            id: 1, code: 100, eventType: 'event', status: 'cadastro_completo', paymentStatus: 'Pago',
+            date: '2026-12-20', endDate: null, startTime: '14:00', endTime: '18:00',
+            clientName: 'Evento A', items: [{ toyId: 1, quantity: 1, toy: { id: 1, name: 'Cama Elástica' } }],
+            assignments: [{ monitorId: 'mon-1', papel: 'monitor', dia: null, horaChegadaGalpao: '13:00', monitor: { id: 'mon-1', nome: 'Lucas' } }],
+            externalRentals: [], route: null, monitor: null
+        },
+        {
+            id: 2, code: 101, eventType: 'event', status: 'pendente_cadastro', paymentStatus: 'Pendente',
+            date: '2026-12-20', endDate: null, startTime: '15:00', endTime: '19:00',
+            clientName: 'Evento B', items: [{ toyId: 1, quantity: 1, toy: { id: 1, name: 'Cama Elástica' } }],
+            assignments: [{ monitorId: 'mon-1', papel: 'monitor', dia: null, horaChegadaGalpao: '14:00', monitor: { id: 'mon-1', nome: 'Lucas' } }],
+            externalRentals: [], route: null, monitor: null
+        },
+        {
+            id: 3, code: 102, eventType: 'event', status: 'cadastro_completo', paymentStatus: 'Pago',
+            date: '2026-12-21', endDate: null, startTime: '10:00', endTime: '14:00',
+            clientName: 'Evento Sem Equipe', items: [], assignments: [], externalRentals: [], route: null, monitor: ''
+        }
+    ];
+
+    const res = await MuseService.listAgenda({ inicio: '2026-12-20', fim: '2026-12-22' });
+    assert.equal(res.total, 3);
+    assert.equal(res.alertas.semEquipe.length, 1);
+    assert.equal(res.alertas.semEquipe[0].eventoId, 3);
+    assert.equal(res.alertas.conflitosMonitor.length, 1);
+    assert.equal(res.alertas.conflitosMonitor[0].monitorNome, 'Lucas');
+});
+
+test('MuseService leitura financeira: resumo multi-dia, lançamentos, contas fixas, monitores e opções sanitizadas', async () => {
+    resetMocks();
+
+    // Evento multi-dia cruzando Nov/Dez (2 dias iguais: 30/11 e 01/12) -> metade em Dezembro (R$ 500)
+    mockState.events = [
+        {
+            id: 50, date: '2026-11-30', endDate: '2026-12-01', excludedDates: null, dateOverrides: null,
+            revenueMode: 'perDay', isTicketSale: false, price: 1000, paymentStatus: 'Pago', status: 'cadastro_completo',
+            items: [{ toyId: 1, quantity: 1, price: 500 }],
+            externalRentals: [{ cost: 100 }]
+        }
+    ];
+    mockState.transactions = [
+        { id: 't1', type: 'EXPENSE', date: '2026-12-05', description: 'Aluguel Galpão [Conta Fixa]', amount: 1200, category: 'Aluguel', paymentMethod: 'PIX', accountId: 'acc-1', account: { name: 'Conta Principal', bank: 'Inter' }, receiptUrl: 'https://secret-url', receiptAuthCode: 'AUTH-1' },
+        { id: 't2', type: 'REVENUE', date: '2026-12-06', description: 'Entrada Avulsa', amount: 200, category: 'Outros', paymentMethod: 'PIX', accountId: null, account: null }
+    ];
+    mockState.fixedExpenses = [
+        { id: 'fe-1', description: 'Aluguel Galpão', amount: 1200, dueDay: 5, category: 'Aluguel', recurrenceType: 'permanente', attachments: '["secret"]' },
+        { id: 'fe-2', description: 'Internet', amount: 150, dueDay: 15, category: 'Internet', recurrenceType: 'permanente', attachments: null }
+    ];
+    mockState.monitorPayments = [
+        { id: 'pm-1', data: '2026-12-01', nome: 'Ana', tipo: 'diaria', valorBase: 100, adicional: 0, horasExtras: 0, pagamento: 100, statusPagamento: 'Executado', foiMotorista: false, receiptUrl: 'https://secret-mon', receiptAuthCode: 'MON-1' },
+        { id: 'pm-2', data: '2026-12-10', nome: 'Bruno', tipo: 'diaria', valorBase: 120, adicional: 20, horasExtras: 0, pagamento: 140, statusPagamento: 'Pendente', foiMotorista: true }
+    ];
+    mockState.employees = [{ id: 'emp-1', nome: 'Carla', salarioFixo: 1500, va: 200, vt: 100 }];
+    mockState.commissionScales = [{ id: 'c1', ateValor: 10000, percentual: 0.05 }];
+
+    const summary = await MuseService.getFinanceSummary({ mes: 12, ano: 2026 });
+    assert.equal(summary.receitas.eventos, 500);
+    assert.equal(summary.receitas.receitasManuais, 200);
+    assert.equal(summary.receitas.total, 700);
+    assert.equal(summary.despesasRealizadas.transacoes, 1200);
+    assert.equal(summary.despesasRealizadas.monitoresPagos, 100);
+    assert.equal(summary.despesasRealizadas.locacoesExternas, 50);
+    assert.equal(summary.pendentes.monitores, 140);
+    assert.equal(summary.pendentes.contasFixas, 150);
+    // Salário: 1500 + 200 + 100 + (700 * 0.05 = 35) = 1835
+    assert.equal(summary.pendentes.salarios, 1835);
+
+    const txList = await MuseService.listFinanceTransactions({ inicio: '2026-12-01', fim: '2026-12-31' });
+    assert.equal(JSON.stringify(txList).includes('https://secret-url'), false);
+    assert.equal(JSON.stringify(txList).includes('AUTH-1'), false);
+
+    const fixedList = await MuseService.listFixedExpenses({ mes: 12, ano: 2026 });
+    assert.equal(fixedList.totalPendentesNoMes, 150);
+    assert.equal(JSON.stringify(fixedList).includes('attachments'), false);
+
+    const monList = await MuseService.listMonitorPayments({ inicio: '2026-12-01', fim: '2026-12-31' });
+    assert.equal(JSON.stringify(monList).includes('https://secret-mon'), false);
+
+    const opts = await MuseService.getFinanceOptions();
+    assert.equal(opts.contas[0].nome, 'Conta Principal');
+    assert.equal(JSON.stringify(opts).includes('99999-1'), false);
+    assert.equal(JSON.stringify(opts).includes('agency'), false);
+});
+
+test('MuseService.createExpenseFromMuse: comprovante + IA, manual, anti-duplicidade 409, idempotência e validações', async () => {
+    resetMocks();
+
+    // 1. Lançamento com comprovante base64 + descrição, extraindo valor via IA
+    const res1 = await MuseService.createExpenseFromMuse({
+        payload: {
+            descricao: 'Diesel Hilux viagem Anápolis',
+            comprovanteBase64: `data:image/png;base64,${VALID_PNG_BASE64}`,
+            contaNome: 'Conta Principal'
+        }
+    });
+    assert.equal(res1.jaExistia, false);
+    assert.equal(res1.comprovanteAnexado, true);
+    assert.equal(res1.extraidoPorIA, true);
+    assert.equal(res1.lancamento.valor, 240.5);
+    assert.equal(res1.lancamento.descricao, 'Diesel Hilux viagem Anápolis');
+    assert.equal(res1.lancamento.tipo, 'EXPENSE');
+    assert.equal(res1.lancamento.categoria, 'Combustível');
+    assert.equal(mockState.uploadCalls.length, 1);
+    assert.equal(mockState.auditLogs.length, 1);
+    assert.equal(mockState.transactions[0].createdBy, 'Muse (API)');
+
+    // 2. Anti-duplicidade 409 por mesmo código de autenticação (sem fazer novo upload!)
+    await assert.rejects(
+        () => MuseService.createExpenseFromMuse({
+            payload: {
+                descricao: 'Mesmo comprovante reenviado',
+                comprovanteBase64: VALID_PNG_BASE64
+            }
+        }),
+        err => err.status === 409 && err.duplicado?.nivel === 'exato'
+    );
+    assert.equal(mockState.uploadCalls.length, 1);
+
+    // 3. Anti-duplicidade 409 por valor + data próxima e desbloqueio com forcarDuplicado: true
+    await assert.rejects(
+        () => MuseService.createExpenseFromMuse({
+            payload: {
+                descricao: 'Outro gasto mesmo valor',
+                valor: 240.5,
+                data: '2026-12-17'
+            }
+        }),
+        err => err.status === 409 && err.duplicado?.nivel === 'possivel'
+    );
+
+    const resForced = await MuseService.createExpenseFromMuse({
+        payload: {
+            descricao: 'Segundo abastecimento no mesmo dia',
+            valor: 240.5,
+            data: '2026-12-17',
+            categoria: 'combustivel',
+            forcarDuplicado: true
+        }
+    });
+    assert.equal(resForced.lancamento.categoria, 'Combustível');
+    assert.equal(resForced.comprovanteAnexado, false);
+
+    // 4. Lançamento manual com comprovante (não chama IA porque valor foi informado)
+    const aiCallsBefore = mockState.aiParseCalls.length;
+    const resManual = await MuseService.createExpenseFromMuse({
+        file: {
+            buffer: Buffer.from(VALID_PNG_BASE64, 'base64'),
+            mimetype: 'image/png',
+            originalname: 'lanche.png'
+        },
+        payload: {
+            descricao: 'Lanche equipe',
+            valor: '45,90',
+            data: '2026-12-18',
+            categoria: 'Alimentação',
+            chaveIdempotencia: 'muse-idem-001'
+        }
+    });
+    assert.equal(mockState.aiParseCalls.length, aiCallsBefore);
+    assert.equal(resManual.extraidoPorIA, false);
+    assert.equal(resManual.lancamento.valor, 45.9);
+
+    // 5. Idempotência: reenviar com a mesma chave retorna jaExistia: true sem criar duplicado
+    const countBeforeIdem = mockState.transactions.length;
+    const resIdem = await MuseService.createExpenseFromMuse({
+        payload: {
+            descricao: 'Lanche equipe',
+            valor: 45.9,
+            data: '2026-12-18',
+            chaveIdempotencia: 'muse-idem-001'
+        }
+    });
+    assert.equal(resIdem.jaExistia, true);
+    assert.equal(mockState.transactions.length, countBeforeIdem);
+
+    // 6. Validações 400
+    await assert.rejects(
+        () => MuseService.createExpenseFromMuse({ payload: { descricao: 'Teste', valor: -10 } }),
+        err => err.status === 400
+    );
+    await assert.rejects(
+        () => MuseService.createExpenseFromMuse({ payload: { descricao: '', valor: 10 } }),
+        err => err.status === 400
+    );
+    await assert.rejects(
+        () => MuseService.createExpenseFromMuse({
+            file: { buffer: Buffer.from('texto-nao-suportado'), mimetype: 'text/plain', originalname: 'virus.txt' },
+            payload: { descricao: 'Arquivo inválido', valor: 10 }
+        }),
+        err => err.status === 400
+    );
+});
