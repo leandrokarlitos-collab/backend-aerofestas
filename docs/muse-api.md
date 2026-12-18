@@ -1,6 +1,6 @@
 # API Privada do Muse — Sistema Operante (Aero Festas)
 
-Integração dedicada em `/api/muse/*` para permitir ao Muse consultar a **agenda**, a **disponibilidade/estoque**, o **resumo financeiro** e **lançar gastos com comprovante**, sem expor credenciais de administrador, CPF/CNPJ, contratos ou dados bancários sensíveis.
+Integração dedicada em `/api/muse/*` para permitir ao Muse consultar a **agenda**, a **disponibilidade/estoque**, o **resumo financeiro** e **lançar/editar gastos com comprovante**, sem expor credenciais de administrador, CPF/CNPJ, contratos ou dados bancários sensíveis.
 
 ---
 
@@ -24,7 +24,7 @@ Integração dedicada em `/api/muse/*` para permitir ao Muse consultar a **agend
 ### Como revogar ou rotacionar a chave
 - **Revogação imediata:** apague `MUSE_API_KEY_HASH` na Railway (a API passa a retornar `503` imediatamente, bloqueando qualquer chamada).
 - **Rotação:** rode `node scripts/gen-muse-key.js`, atualize `MUSE_API_KEY_HASH` na Railway e troque a chave no Muse.
-- **Desligar só a escrita:** remova `finance:write` de `MUSE_API_SCOPES` (passa a retornar `403` nos endpoints `POST` mantendo a leitura ativa).
+- **Desligar só a escrita:** remova `finance:write` de `MUSE_API_SCOPES` (passa a retornar `403` nos endpoints `POST`/`PATCH` mantendo a leitura ativa).
 
 ---
 
@@ -36,10 +36,11 @@ Integração dedicada em `/api/muse/*` para permitir ao Muse consultar a **agend
 - **Métodos permitidos:**
   - `GET` (e `HEAD`) em todos os endpoints abaixo.
   - `POST` **somente** em `/api/muse/financeiro/comprovantes/analisar` e `/api/muse/financeiro/gastos`.
-  - Qualquer `PUT`, `PATCH`, `DELETE` ou `POST` em outras rotas retorna `405 Method Not Allowed`.
+  - `PATCH` **somente** em `/api/muse/financeiro/gastos/:id` (edição de gasto existente).
+  - Qualquer `PUT`, `DELETE`, `PATCH` em outras rotas ou `POST` em outras rotas retorna `405 Method Not Allowed`.
 - **Rate limit:**
   - Geral `/api/muse/*`: `120` requisições a cada 15 minutos.
-  - Escrita (`POST /financeiro/*`): `30` requisições a cada 15 minutos.
+  - Escrita (`POST`/`PATCH /financeiro/*`): `30` requisições a cada 15 minutos.
 - **Privacidade:**
   - Agenda omite `clientCpf`, `clientRg`, `clientDob`, `cnpj`, `repCpf`, `birthdayPersonDob`, redes sociais, `pixKey`, URLs/arquivos de contrato, termos assinados, IP/User-Agent de assinatura e dados pessoais de monitores.
   - Financeiro omite `agency`, `number` de contas bancárias, `receiptUrl`, `receiptAuthCode` e `attachments` de contas fixas.
@@ -166,6 +167,13 @@ Lança uma despesa (`type: "EXPENSE"`) no financeiro, anexando opcionalmente o c
   }
   ```
 
+#### `PATCH /api/muse/financeiro/gastos/:id`
+Edita um gasto existente (`type: "EXPENSE"`) pelo id retornado no lançamento/listagem, registrando auditoria `UPDATE` como `Muse (API)` e marcando `updatedBy`. Não apaga lançamento, não altera o tipo (não vira receita), não troca comprovante nem `codigoAutenticacao`, e receitas não podem ser editadas por esta rota (`400`).
+- **Entrada (JSON, ao menos um campo editável):**
+  - `descricao`, `valor` (número > 0), `data` (`YYYY-MM-DD`), `categoria`, `formaPagamento`, `contaId` ou `contaNome`, `detalhe` — mesma validação da criação; `contaId`/`detalhe`/`formaPagamento` vazios limpam o campo.
+  - `forcarDuplicado` (`true` | `false` — padrão `false`): se a edição mudar `valor`/`data` para coincidir com outro gasto em `±1` dia, a API recusa com `409` (ignorando o próprio lançamento); reenvie com `true` apenas após confirmação.
+- **Resposta `200`:** `{ atualizado: true, lancamento: { ... } }` (mesmo formato do `POST`). `404` se o id não existir.
+
 ---
 
 ## 4. Códigos de Erro Comuns
@@ -173,7 +181,7 @@ Lança uma despesa (`type: "EXPENSE"`) no financeiro, anexando opcionalmente o c
 - `400`: parâmetros inválidos, data/valor inválidos ou formato de arquivo não suportado.
 - `401`: chave ausente, inválida ou enviada na URL.
 - `403`: chave válida, mas sem o escopo exigido pela rota (`agenda:read`, `finance:read` ou `finance:write`).
-- `404`: evento não encontrado.
+- `404`: evento ou gasto não encontrado.
 - `405`: método HTTP não permitido nesta rota.
 - `409`: possível comprovante/gasto duplicado (use `forcarDuplicado: true` apenas após confirmação).
 - `429`: limite de requisições excedido.

@@ -52,6 +52,7 @@ const mockPrisma = {
             if (where?.amount?.gte !== undefined) list = list.filter(t => t.amount >= where.amount.gte);
             if (where?.amount?.lte !== undefined) list = list.filter(t => t.amount <= where.amount.lte);
             if (where?.category) list = list.filter(t => t.category === where.category);
+            if (where?.id?.not) list = list.filter(t => t.id !== where.id.not);
             if (take) list = list.slice(0, take);
             return list;
         },
@@ -74,6 +75,16 @@ const mockPrisma = {
             };
             mockState.transactions.push(created);
             return created;
+        },
+        update: async ({ where, data }) => {
+            const tx = mockState.transactions.find(t => t.id === where.id);
+            if (!tx) throw new Error('Transaction not found');
+            Object.assign(tx, data);
+            const acc = tx.accountId
+                ? mockState.bankAccounts.find(a => a.id === tx.accountId) || null
+                : null;
+            tx.account = acc ? { name: acc.name, bank: acc.bank } : null;
+            return tx;
         }
     },
     pagamentoMonitor: {
@@ -298,7 +309,7 @@ test('middleware/museAuth: fail-closed, autenticação, escopos e restrição de
             assert.equal(writeOk, true);
         }
 
-        // 7. restrictMuseMethods: GET ok, POST /financeiro/gastos ok, POST /agenda 405, DELETE 405
+        // 7. restrictMuseMethods: GET ok, POST /financeiro/gastos ok, PATCH /financeiro/gastos/:id ok, demais 405
         {
             let nextCalled = false;
             restrictMuseMethods({ method: 'GET', path: '/agenda' }, makeRes(), () => { nextCalled = true; });
@@ -315,6 +326,26 @@ test('middleware/museAuth: fail-closed, autenticação, escopos e restrição de
             const resDelete = makeRes();
             restrictMuseMethods({ method: 'DELETE', path: '/financeiro/gastos' }, resDelete, () => {});
             assert.equal(resDelete.statusCode, 405);
+
+            nextCalled = false;
+            restrictMuseMethods({ method: 'PATCH', path: '/financeiro/gastos/muse_123' }, makeRes(), () => { nextCalled = true; });
+            assert.equal(nextCalled, true);
+
+            const resPatchSemId = makeRes();
+            restrictMuseMethods({ method: 'PATCH', path: '/financeiro/gastos' }, resPatchSemId, () => {});
+            assert.equal(resPatchSemId.statusCode, 405);
+
+            const resPatchAgenda = makeRes();
+            restrictMuseMethods({ method: 'PATCH', path: '/agenda/123' }, resPatchAgenda, () => {});
+            assert.equal(resPatchAgenda.statusCode, 405);
+
+            const resPutGasto = makeRes();
+            restrictMuseMethods({ method: 'PUT', path: '/financeiro/gastos/muse_123' }, resPutGasto, () => {});
+            assert.equal(resPutGasto.statusCode, 405);
+
+            const resDeleteGasto = makeRes();
+            restrictMuseMethods({ method: 'DELETE', path: '/financeiro/gastos/muse_123' }, resDeleteGasto, () => {});
+            assert.equal(resDeleteGasto.statusCode, 405);
         }
     } finally {
         if (prevHash === undefined) delete process.env.MUSE_API_KEY_HASH;
@@ -609,4 +640,72 @@ test('MuseService.createExpenseFromMuse: comprovante + IA, manual, anti-duplicid
         }),
         err => err.status === 400
     );
+});
+
+test('MuseService.updateExpenseFromMuse: edita descrição, validações, 404, receita e anti-duplicidade', async () => {
+    resetMocks();
+    mockState.transactions = [
+        { id: 'muse_1', type: 'EXPENSE', date: '2026-12-18', description: 'Almoço / 4 marmitex — Stefany Cristina Alves', amount: 88, category: 'Alimentação', paymentMethod: 'PIX', expenseDetail: 'Marmitex', accountId: 'acc-1', account: { name: 'Conta Principal', bank: 'Inter' }, receiptUrl: 'https://storage/rec.png', receiptAuthCode: 'E2E999' },
+        { id: 'muse_2', type: 'EXPENSE', date: '2026-12-18', description: 'Outro gasto', amount: 50, category: 'Outros', paymentMethod: 'PIX', accountId: null, account: null },
+        { id: 'rev_1', type: 'REVENUE', date: '2026-12-18', description: 'Receita avulsa', amount: 500, category: 'Outros', paymentMethod: 'PIX', accountId: null, account: null }
+    ];
+
+    // 1. Edição simples de descrição (não dispara anti-duplicidade contra si mesmo)
+    const res = await MuseService.updateExpenseFromMuse({
+        id: 'muse_1',
+        payload: { descricao: 'Almoço / 4 marmitex — Restaurante Tabajara' }
+    });
+    assert.equal(res.atualizado, true);
+    assert.equal(res.lancamento.descricao, 'Almoço / 4 marmitex — Restaurante Tabajara');
+    assert.equal(res.lancamento.valor, 88);
+    assert.equal(res.lancamento.tipo, 'EXPENSE');
+    assert.equal(mockState.transactions[0].updatedBy, 'Muse (API)');
+    assert.equal(mockState.transactions[0].receiptAuthCode, 'E2E999');
+    assert.equal(mockState.auditLogs.length, 1);
+    assert.equal(mockState.auditLogs[0].action, 'UPDATE');
+
+    // 2. 404 para id inexistente
+    await assert.rejects(
+        () => MuseService.updateExpenseFromMuse({ id: 'nao-existe', payload: { descricao: 'X' } }),
+        err => err.status === 404
+    );
+
+    // 3. Receita não pode ser editada; tipo não pode virar receita
+    await assert.rejects(
+        () => MuseService.updateExpenseFromMuse({ id: 'rev_1', payload: { descricao: 'X' } }),
+        err => err.status === 400
+    );
+    await assert.rejects(
+        () => MuseService.updateExpenseFromMuse({ id: 'muse_1', payload: { tipo: 'REVENUE', descricao: 'X' } }),
+        err => err.status === 400
+    );
+
+    // 4. Validações: sem campo editável, valor inválido, data inválida, conta inexistente
+    await assert.rejects(
+        () => MuseService.updateExpenseFromMuse({ id: 'muse_1', payload: {} }),
+        err => err.status === 400
+    );
+    await assert.rejects(
+        () => MuseService.updateExpenseFromMuse({ id: 'muse_1', payload: { valor: -5 } }),
+        err => err.status === 400
+    );
+    await assert.rejects(
+        () => MuseService.updateExpenseFromMuse({ id: 'muse_1', payload: { data: '18/12/2026' } }),
+        err => err.status === 400
+    );
+    await assert.rejects(
+        () => MuseService.updateExpenseFromMuse({ id: 'muse_1', payload: { contaId: 'acc-inexistente' } }),
+        err => err.status === 400
+    );
+
+    // 5. Mudar valor para o de outro gasto próximo -> 409; com forcarDuplicado passa
+    await assert.rejects(
+        () => MuseService.updateExpenseFromMuse({ id: 'muse_1', payload: { valor: 50 } }),
+        err => err.status === 409 && err.duplicado?.existente?.id === 'muse_2'
+    );
+    const resForced = await MuseService.updateExpenseFromMuse({
+        id: 'muse_1',
+        payload: { valor: 50, forcarDuplicado: true }
+    });
+    assert.equal(resForced.lancamento.valor, 50);
 });

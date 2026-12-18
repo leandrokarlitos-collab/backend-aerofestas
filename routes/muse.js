@@ -237,4 +237,21 @@ router.post(
     }
 );
 
+router.patch(
+    '/financeiro/gastos/:id',
+    requireMuseScope('finance:write'),
+    museWriteLimiter,
+    async (req, res, next) => {
+        try {
+            const result = await MuseService.updateExpenseFromMuse({
+                id: req.params.id,
+                payload: req.body || {}
+            });
+            res.json(result);
+        } catch (err) {
+            handleMuseRouteError(err, res, next);
+        }
+    }
+);
+
 module.exports = router;

@@ -1219,7 +1219,7 @@ async function getFinanceOptions() {
 /**
  * Verifica duplicidade de gasto por código de autenticação ou por valor + data próxima.
  */
-async function checkExpenseDuplicate({ authCode, amount, date }) {
+async function checkExpenseDuplicate({ authCode, amount, date, excludeId = null }) {
     if (authCode) {
         const [exactTx, exactMon] = await Promise.all([
             prisma.transaction.findFirst({
@@ -1270,7 +1270,8 @@ async function checkExpenseDuplicate({ authCode, amount, date }) {
             where: {
                 type: 'EXPENSE',
                 date: { gte: dateMin, lte: dateMax },
-                amount: { gte: amount - 0.01, lte: amount + 0.01 }
+                amount: { gte: amount - 0.01, lte: amount + 0.01 },
+                ...(excludeId ? { id: { not: excludeId } } : {})
             },
             orderBy: { date: 'desc' },
             take: 3,
@@ -1587,6 +1588,169 @@ async function createExpenseFromMuse({ file, payload = {} } = {}) {
     };
 }
 
+/**
+ * Edita um gasto existente (type: 'EXPENSE') a partir do Muse.
+ * Apenas campos seguros são editáveis; tipo, comprovante e código de
+ * autenticação não mudam, e receitas não podem ser editadas por esta rota.
+ */
+async function updateExpenseFromMuse({ id, payload = {} } = {}) {
+    const txId = String(id || '').trim();
+    if (!txId) {
+        throw httpError(400, 'Informe o id do gasto a editar.');
+    }
+
+    const existing = await prisma.transaction.findUnique({
+        where: { id: txId },
+        include: { account: { select: { name: true, bank: true } } }
+    });
+    if (!existing) {
+        throw httpError(404, 'Gasto não encontrado.');
+    }
+    if (existing.type !== 'EXPENSE') {
+        throw httpError(400, 'Somente gastos (EXPENSE) podem ser editados por esta rota.');
+    }
+
+    const rawTipo = payload.tipo ?? payload.type;
+    if (rawTipo !== undefined && rawTipo !== null && String(rawTipo).trim().toUpperCase() !== 'EXPENSE') {
+        throw httpError(400, 'Não é permitido alterar o tipo do lançamento.');
+    }
+
+    const has = (...keys) => keys.some(k => Object.prototype.hasOwnProperty.call(payload, k) && payload[k] !== undefined);
+    const data = {};
+
+    if (has('descricao', 'description')) {
+        const descricao = String(payload.descricao ?? payload.description ?? '').trim().slice(0, 300);
+        if (!descricao) throw httpError(400, 'Informe uma descrição para o gasto.');
+        data.description = descricao;
+    }
+
+    if (has('valor', 'amount')) {
+        const rawValor = payload.valor ?? payload.amount;
+        const strVal = String(rawValor).trim();
+        const normalizedVal = /^\d+,\d{1,2}$/.test(strVal) ? strVal.replace(',', '.') : strVal;
+        const valor = Number(normalizedVal);
+        if (!Number.isFinite(valor) || valor <= 0 || valor > 1000000) {
+            throw httpError(400, 'Informe um valor válido para o gasto (maior que zero e até 1.000.000).');
+        }
+        data.amount = round2(valor);
+    }
+
+    if (has('data', 'date')) {
+        const trimmedDate = String(payload.data ?? payload.date ?? '').trim();
+        if (!isIsoDate(trimmedDate)) {
+            throw httpError(400, 'Parâmetro "data" inválido. Use o formato YYYY-MM-DD.');
+        }
+        data.date = trimmedDate;
+    }
+
+    if (has('categoria', 'category')) {
+        const rawCategoria = String(payload.categoria ?? payload.category ?? '').trim();
+        if (!rawCategoria) {
+            data.category = 'Outros';
+        } else {
+            const categories = await prisma.expenseCategory.findMany({ orderBy: { name: 'asc' } });
+            const normCat = normalizeStr(rawCategoria);
+            const matchCat = categories.find(c => normalizeStr(c.name) === normCat)
+                || categories.find(c => normalizeStr(c.name).includes(normCat) || normCat.includes(normalizeStr(c.name)));
+            data.category = matchCat ? matchCat.name : rawCategoria.slice(0, 80);
+        }
+    }
+
+    if (has('contaId', 'accountId', 'contaNome')) {
+        const rawContaId = (payload.contaId ?? payload.accountId ?? '').toString().trim();
+        const rawContaNome = (payload.contaNome ?? '').toString().trim();
+        if (!rawContaId && !rawContaNome) {
+            data.accountId = null;
+        } else {
+            const accounts = await prisma.bankAccount.findMany({ orderBy: { name: 'asc' } });
+            let acc = null;
+            if (rawContaId) {
+                acc = accounts.find(a => a.id === rawContaId);
+                if (!acc) throw httpError(400, 'Conta bancária informada (contaId) não encontrada.');
+            } else {
+                const normAcc = normalizeStr(rawContaNome);
+                acc = accounts.find(a => normalizeStr(a.name) === normAcc)
+                    || accounts.find(a => normalizeStr(a.name).includes(normAcc));
+                if (!acc) throw httpError(400, 'Conta bancária informada (contaNome) não encontrada.');
+            }
+            data.accountId = acc.id;
+        }
+    }
+
+    if (has('formaPagamento', 'paymentMethod')) {
+        data.paymentMethod = String(payload.formaPagamento ?? payload.paymentMethod ?? '').trim().slice(0, 60) || null;
+    }
+
+    if (has('detalhe', 'expenseDetail')) {
+        data.expenseDetail = String(payload.detalhe ?? payload.expenseDetail ?? '').trim().slice(0, 80) || null;
+    }
+
+    if (Object.keys(data).length === 0) {
+        throw httpError(400, 'Nenhum campo editável informado. Envie ao menos um de: descricao, valor, data, categoria, formaPagamento, contaId, detalhe.');
+    }
+
+    // Anti-duplicidade quando valor/data mudam (ignorando o próprio lançamento)
+    const forcarDuplicado = parseBooleanFlag(payload.forcarDuplicado, false);
+    const valorFinal = data.amount !== undefined ? data.amount : round2(existing.amount);
+    const dataFinal = data.date !== undefined ? data.date : existing.date;
+    const mudouValorOuData = valorFinal !== round2(existing.amount) || dataFinal !== existing.date;
+    if (!forcarDuplicado && mudouValorOuData) {
+        const dup = await checkExpenseDuplicate({
+            authCode: null,
+            amount: valorFinal,
+            date: dataFinal,
+            excludeId: existing.id
+        });
+        if (dup) {
+            const err = httpError(409, dup.mensagem);
+            err.duplicado = dup;
+            throw err;
+        }
+    }
+
+    data.updatedBy = 'Muse (API)';
+
+    const updated = await prisma.transaction.update({
+        where: { id: existing.id },
+        data,
+        include: { account: { select: { name: true, bank: true } } }
+    });
+
+    try {
+        Promise.resolve(logAudit({
+            entityType: 'Transaction',
+            entityId: updated.id,
+            action: 'UPDATE',
+            user: { id: 'muse-api', name: 'Muse (API)', email: 'muse@api.local' },
+            snapshot: {
+                id: updated.id,
+                antes: {
+                    date: existing.date,
+                    description: existing.description,
+                    amount: existing.amount,
+                    category: existing.category,
+                    accountId: existing.accountId
+                },
+                depois: {
+                    date: updated.date,
+                    description: updated.description,
+                    amount: updated.amount,
+                    category: updated.category,
+                    accountId: updated.accountId
+                },
+                source: 'muse-api'
+            }
+        })).catch(err => console.error('[muse][audit] erro silencioso:', err));
+    } catch (err) {
+        console.error('[muse][audit] falha síncrona:', err);
+    }
+
+    return {
+        atualizado: true,
+        lancamento: formatMuseExpense(updated)
+    };
+}
+
 module.exports = {
     MAX_RANGE_DAYS,
     getTodaySaoPaulo,
@@ -1603,5 +1767,6 @@ module.exports = {
     listMonitorPayments,
     getFinanceOptions,
     analyzeReceiptForMuse,
-    createExpenseFromMuse
+    createExpenseFromMuse,
+    updateExpenseFromMuse
 };

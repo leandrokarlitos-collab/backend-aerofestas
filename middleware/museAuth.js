@@ -5,6 +5,7 @@ const DEFAULT_SCOPES = 'agenda:read,finance:read';
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 const QUERY_KEY_PARAMS = ['api_key', 'apiKey', 'token', 'key'];
 const ALLOWED_POST_PATHS = new Set(['/financeiro/gastos', '/financeiro/comprovantes/analisar']);
+const ALLOWED_PATCH_PATH_RE = /^\/financeiro\/gastos\/[^/]+$/;
 
 /**
  * Calcula o hash SHA-256 hexadecimal de uma chave de API.
@@ -75,7 +76,8 @@ function extractHeaderApiKey(req) {
 }
 
 /**
- * Garante que a API do Muse opere apenas com GET/HEAD e POST restrito às rotas de gastos/comprovantes.
+ * Garante que a API do Muse opere apenas com GET/HEAD, POST restrito às rotas
+ * de gastos/comprovantes e PATCH restrito à edição de um gasto pelo id.
  */
 function restrictMuseMethods(req, res, next) {
     res.set('Cache-Control', 'no-store');
@@ -87,11 +89,15 @@ function restrictMuseMethods(req, res, next) {
 
     const normalizedPath = String(req.path || '').replace(/\/+$/, '') || '/';
     const isAllowedPost = req.method === 'POST' && ALLOWED_POST_PATHS.has(normalizedPath);
-    if (isAllowedPost) {
+    const isAllowedPatch = req.method === 'PATCH' && ALLOWED_PATCH_PATH_RE.test(normalizedPath);
+    if (isAllowedPost || isAllowedPatch) {
         return next();
     }
 
-    res.set('Allow', ALLOWED_POST_PATHS.has(normalizedPath) ? 'GET, HEAD, POST' : 'GET, HEAD');
+    const allow = ALLOWED_POST_PATHS.has(normalizedPath)
+        ? 'GET, HEAD, POST'
+        : (ALLOWED_PATCH_PATH_RE.test(normalizedPath) ? 'GET, HEAD, PATCH' : 'GET, HEAD');
+    res.set('Allow', allow);
     return res.status(405).json({ error: 'Método não permitido nesta rota da API do Muse.' });
 }
 
