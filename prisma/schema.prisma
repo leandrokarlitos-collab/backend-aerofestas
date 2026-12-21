@@ -267,6 +267,9 @@ model Event {
   // Escala estruturada de monitores (F2) — em tabela própria, não tocada por saves parciais
   assignments EventAssignment[]
 
+  // Parcelas pendentes de recebimento do cliente (previsão/forma prevista)
+  receivables EventReceivable[]
+
   // Rota logística (agrupa 1 ou mais eventos que saem e retornam juntos ao galpão)
   routeId Int?
   route   EventRoute? @relation(fields: [routeId], references: [id], onDelete: SetNull)
@@ -670,6 +673,36 @@ model BankAccount {
   number String?
 
   transactions Transaction[]
+  eventReceivables EventReceivable[]
+}
+
+// Parcela pendente de recebimento de cliente vinculada a um evento.
+// Separada de Transaction de propósito: previsão NÃO é receita realizada e
+// não pode entrar nos relatórios que somam receita por data. Quando o cliente
+// paga, o recebimento vira Transaction REVENUE (categoria "Recebimento de
+// evento") e esta parcela pode ser baixada (status "Recebido"/"Cancelado").
+model EventReceivable {
+  id             String   @id
+  eventId        Float
+  event          Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  amount         Float
+  dueDate        String   // YYYY-MM-DD (previsão de pagamento)
+  paymentMethod  String?  // Forma prevista (PIX, Boleto, Dinheiro...)
+  accountId      String?  // Conta prevista (opcional)
+  account        BankAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  description    String?
+  notes          String?
+  status         String   @default("Pendente") // "Pendente" | "Recebido" | "Cancelado"
+  source         String?  // Origem do lançamento (ex.: "muse-api")
+  idempotencyKey String?  @unique
+  createdBy      String?
+  updatedBy      String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([eventId])
+  @@index([dueDate])
+  @@index([status])
 }
 
 model FixedExpense {

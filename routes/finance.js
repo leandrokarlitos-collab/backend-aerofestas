@@ -168,7 +168,13 @@ router.get('/dashboard', async (req, res) => {
         const revenueTransactions = await prisma.transaction.findMany({
             where: { type: 'REVENUE', date: { gte: startStr, lte: endStr } }
         });
-        const receitaManual = revenueTransactions.reduce((acc, t) => acc + (t.amount || 0), 0);
+        // Recebimento de cliente vinculado a evento não entra aqui: o preço do
+        // evento já é somado em receitaEventos (contar os dois duplicaria).
+        const receitaManual = revenueTransactions
+            .filter(t => !(t.eventId !== null && t.eventId !== undefined
+                && (t.category === 'Recebimento de evento'
+                    || String(t.description || '').includes('[recebimento-evento]'))))
+            .reduce((acc, t) => acc + (t.amount || 0), 0);
 
         const receitaTotal = receitaEventos + receitaManual;
 

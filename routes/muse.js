@@ -202,6 +202,20 @@ router.get('/financeiro/folha-ponto', requireMuseScope('finance:read'), async (r
     }
 });
 
+router.get('/financeiro/recebimentos-eventos', requireMuseScope('finance:read'), async (req, res, next) => {
+    try {
+        const data = await MuseService.listEventRecebimentos({
+            inicio: req.query.inicio,
+            fim: req.query.fim,
+            eventoCodigo: req.query.eventoCodigo || req.query.codigoEvento,
+            eventoId: req.query.eventoId
+        });
+        res.json(data);
+    } catch (err) {
+        handleMuseRouteError(err, res, next);
+    }
+});
+
 router.get('/financeiro/opcoes', requireMuseScope('finance:read'), async (req, res, next) => {
     try {
         const data = await MuseService.getFinanceOptions();
@@ -211,7 +225,7 @@ router.get('/financeiro/opcoes', requireMuseScope('finance:read'), async (req, r
     }
 });
 
-// ---------------- FINANCEIRO (ESCRITA CONTROLADA: GASTOS, MONITORES + COMPROVANTES) ----------------
+// ---------------- FINANCEIRO (ESCRITA CONTROLADA: GASTOS, MONITORES, RECEBIMENTOS + COMPROVANTES) ----------------
 
 router.post(
     '/financeiro/comprovantes/analisar',
@@ -285,6 +299,25 @@ router.post(
                 payload: req.body || {}
             });
             res.status(result.criados > 0 ? 201 : 200).json(result);
+        } catch (err) {
+            handleMuseRouteError(err, res, next);
+        }
+    }
+);
+
+router.post(
+    '/financeiro/recebimentos-eventos',
+    requireMuseScope('finance:write'),
+    museWriteLimiter,
+    optionalReceiptUpload,
+    async (req, res, next) => {
+        try {
+            const file = req.files?.comprovante?.[0] || req.files?.file?.[0] || null;
+            const result = await MuseService.createEventRecebimentosFromMuse({
+                file,
+                payload: req.body || {}
+            });
+            res.status(result.parcelasCriadas > 0 ? 201 : 200).json(result);
         } catch (err) {
             handleMuseRouteError(err, res, next);
         }

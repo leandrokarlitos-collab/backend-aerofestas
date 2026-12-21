@@ -821,7 +821,17 @@ async function getFinanceSummary({ mes, ano } = {}) {
     const revenueTransactions = transactions.filter(t => t.type === 'REVENUE');
     const expenseTransactions = transactions.filter(t => t.type === 'EXPENSE');
 
-    const receitaManual = revenueTransactions.reduce((acc, t) => acc + (t.amount || 0), 0);
+    // Recebimento de cliente vinculado a evento NÃO entra na receita manual:
+    // o preço do evento já é somado em receitaEventos; contar os dois duplicaria.
+    const isRecebimentoEvento = (t) => t.eventId !== null && t.eventId !== undefined
+        && (t.category === 'Recebimento de evento'
+            || String(t.description || '').includes('[recebimento-evento]'));
+    const receitaManual = revenueTransactions
+        .filter(t => !isRecebimentoEvento(t))
+        .reduce((acc, t) => acc + (t.amount || 0), 0);
+    const recebimentosEventosRealizados = revenueTransactions
+        .filter(isRecebimentoEvento)
+        .reduce((acc, t) => acc + (t.amount || 0), 0);
     const receitaTotal = receitaEventos + receitaManual;
 
     const expensesFromTransactions = expenseTransactions.reduce((acc, t) => acc + (t.amount || 0), 0);
@@ -903,6 +913,7 @@ async function getFinanceSummary({ mes, ano } = {}) {
             total: round2(receitaTotal),
             eventos: round2(receitaEventos),
             receitasManuais: round2(receitaManual),
+            recebimentosEventosRealizados: round2(recebimentosEventosRealizados),
             quantidadeEventosAtivos: eventosDoMes.length
         },
         despesasRealizadas: {
@@ -2211,6 +2222,641 @@ async function listFolhaPonto({ inicio, fim, status, monitorId, monitorNome } = 
     };
 }
 
+
+const RECEBIMENTO_EVENTO_CATEGORIA = 'Recebimento de evento';
+const RECEBIMENTO_EVENTO_MARKER = '[recebimento-evento]';
+const MAX_RECEBIMENTO_EVENTOS = 20;
+const MAX_RECEBIMENTO_PARCELAS = 24;
+
+function isEventRecebimentoTx(t) {
+    return Boolean(t) && t.type === 'REVENUE' && t.eventId !== null && t.eventId !== undefined
+        && (t.category === RECEBIMENTO_EVENTO_CATEGORIA
+            || String(t.description || '').includes(RECEBIMENTO_EVENTO_MARKER));
+}
+
+function normalizeFormaPagamentoRecebimento(raw, fieldLabel = 'formaPagamento') {
+    if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+    const norm = normalizeStr(raw);
+    const aliases = {
+        pix: 'PIX',
+        dinheiro: 'Dinheiro',
+        boleto: 'Boleto',
+        transferencia: 'Transferência',
+        ted: 'Transferência',
+        doc: 'Transferência',
+        'cartao de credito': 'Cartão de Crédito',
+        credito: 'Cartão de Crédito',
+        'cartao de debito': 'Cartão de Débito',
+        debito: 'Cartão de Débito'
+    };
+    if (aliases[norm]) return aliases[norm];
+    const found = FORMAS_PAGAMENTO_PADRAO.find(f => normalizeStr(f) === norm);
+    if (!found) {
+        throw httpError(400, `Parâmetro "${fieldLabel}" inválido. Use uma destas formas: ${FORMAS_PAGAMENTO_PADRAO.join(', ')}.`);
+    }
+    return found;
+}
+
+async function resolveContaRecebimento(payload = {}) {
+    const rawContaId = (payload.contaId ?? payload.accountId ?? payload.contaPrevistaId ?? '').toString().trim();
+    const rawContaNome = (payload.contaNome ?? payload.contaPrevista ?? payload.conta ?? '').toString().trim();
+    if (!rawContaId && !rawContaNome) return { id: null, nome: null };
+    const accounts = await prisma.bankAccount.findMany({ orderBy: { name: 'asc' } });
+    let acc = null;
+    if (rawContaId) {
+        acc = accounts.find(a => a.id === rawContaId);
+        if (!acc) throw httpError(400, 'Conta bancária informada (contaId) não encontrada.');
+    } else {
+        const normAcc = normalizeStr(rawContaNome);
+        acc = accounts.find(a => normalizeStr(a.name) === normAcc)
+            || accounts.find(a => normalizeStr(a.name).includes(normAcc));
+        if (!acc) throw httpError(400, 'Conta bancária informada (contaNome) não encontrada.');
+    }
+    return { id: acc.id, nome: acc.name };
+}
+
+function parseParcelaRecebimento(rawParcela, defaults = {}) {
+    const payload = { ...defaults, ...(rawParcela || {}) };
+    const rawStatus = normalizeStr(payload.status ?? payload.situacao ?? payload.tipoStatus ?? '');
+    let status;
+    if (['recebido', 'pago', 'executado', 'quitado', 'recebida'].includes(rawStatus)) status = 'recebido';
+    else if (['pendente', 'previsto', 'previsao', 'a receber', 'aberto'].includes(rawStatus)) status = 'pendente';
+    else if (!rawStatus && (payload.dataRecebimento || payload.dataPagamento)) status = 'recebido';
+    else if (!rawStatus && (payload.previsao || payload.dataPrevisao || payload.vencimento)) status = 'pendente';
+    else throw httpError(400, 'Informe o "status" da parcela: "recebido" ou "pendente".');
+
+    const valor = parseMoneyValue(payload.valor ?? payload.amount ?? payload.total, 'valor');
+    if (valor === null || valor <= 0 || valor > 1000000) {
+        throw httpError(400, 'Informe um "valor" válido para a parcela (maior que zero e até 1.000.000).');
+    }
+
+    const rawTipo = normalizeStr(payload.tipoParcela ?? payload.tipo ?? payload.natureza ?? '');
+    const ehSinal = parseBooleanFlag(payload.ehSinal ?? payload.sinal, false)
+        || ['sinal', 'entrada'].includes(rawTipo);
+    const tipoParcela = ehSinal ? 'sinal' : (rawTipo || 'parcela');
+
+    const descricao = (payload.descricao ?? payload.description ?? '').toString().trim().slice(0, 240) || null;
+    const observacoes = (payload.observacoes ?? payload.observacao ?? payload.notes ?? '').toString().trim().slice(0, 800) || null;
+    const codigoAutenticacao = String(payload.codigoAutenticacao ?? payload.receiptAuthCode ?? '').trim().slice(0, 120) || null;
+    const rawIdem = payload.chaveIdempotencia ?? payload.idempotencyKey;
+    const chaveIdempotencia = rawIdem !== undefined && rawIdem !== null && String(rawIdem).trim() !== ''
+        ? String(rawIdem).trim().slice(0, 160) : null;
+    const forcarDuplicado = parseBooleanFlag(payload.forcarDuplicado, false);
+
+    if (status === 'recebido') {
+        const rawData = payload.dataRecebimento ?? payload.dataPagamento ?? payload.data ?? payload.date;
+        let data = rawData !== undefined && rawData !== null && String(rawData).trim() !== ''
+            ? String(rawData).trim() : getTodaySaoPaulo();
+        if (!isIsoDate(data)) throw httpError(400, 'Parâmetro "data" da parcela recebida inválido. Use YYYY-MM-DD.');
+        const formaPagamento = normalizeFormaPagamentoRecebimento(
+            payload.formaPagamento ?? payload.forma ?? payload.paymentMethod, 'formaPagamento');
+        if (!formaPagamento) {
+            throw httpError(400, 'Informe "formaPagamento" da parcela recebida (como o cliente pagou).');
+        }
+        return {
+            status, valor, data, formaPagamento, tipoParcela, ehSinal,
+            descricao, observacoes, codigoAutenticacao, chaveIdempotencia, forcarDuplicado,
+            contaPayload: payload
+        };
+    }
+
+    const rawPrevisao = payload.previsao ?? payload.dataPrevisao ?? payload.vencimento ?? payload.data ?? payload.date;
+    if (rawPrevisao === undefined || rawPrevisao === null || String(rawPrevisao).trim() === '') {
+        throw httpError(400, 'Informe a "previsao" (YYYY-MM-DD) da parcela pendente.');
+    }
+    const previsao = String(rawPrevisao).trim();
+    if (!isIsoDate(previsao)) throw httpError(400, 'Parâmetro "previsao" inválido. Use YYYY-MM-DD.');
+    const formaPrevista = normalizeFormaPagamentoRecebimento(
+        payload.formaPrevista ?? payload.formaPagamento ?? payload.forma ?? payload.paymentMethod, 'formaPrevista');
+    return {
+        status, valor, previsao, formaPrevista, tipoParcela, ehSinal,
+        descricao, observacoes, codigoAutenticacao: null, chaveIdempotencia, forcarDuplicado,
+        contaPayload: payload
+    };
+}
+
+function formatParcelaRecebidaTx(t) {
+    return {
+        id: t.id,
+        status: 'recebido',
+        valor: round2(t.amount),
+        data: t.date,
+        formaPagamento: t.paymentMethod || null,
+        conta: t.account ? { nome: t.account.name, banco: t.account.bank } : null,
+        descricao: t.description || null,
+        temComprovante: Boolean(t.receiptUrl)
+    };
+}
+
+function formatParcelaPendenteReceivable(r) {
+    return {
+        id: r.id,
+        status: 'pendente',
+        valor: round2(r.amount),
+        previsao: r.dueDate,
+        formaPrevista: r.paymentMethod || null,
+        contaPrevista: r.account ? { nome: r.account.name, banco: r.account.bank } : null,
+        descricao: r.description || null,
+        observacoes: r.notes || null
+    };
+}
+
+async function loadRecebimentoState(eventId) {
+    const [txs, receivables] = await Promise.all([
+        prisma.transaction.findMany({
+            where: { type: 'REVENUE', eventId },
+            include: { account: { select: { name: true, bank: true } } },
+            orderBy: { date: 'asc' }
+        }),
+        (prisma.eventReceivable
+            ? prisma.eventReceivable.findMany({
+                where: { eventId, status: 'Pendente' },
+                include: { account: { select: { name: true, bank: true } } },
+                orderBy: { dueDate: 'asc' }
+            })
+            : Promise.resolve([])).catch(() => [])
+    ]);
+    return { txs, receivables };
+}
+
+function deriveRecebimentoStatus({ contratado, recebido, pendente, signalAmount, signalReceivedAtual, paymentStatusAtual, temSinalRecebido }) {
+    const sinalRecebido = Boolean(signalReceivedAtual)
+        || Boolean(temSinalRecebido)
+        || (signalAmount > 0 && recebido >= signalAmount - 0.01)
+        || (contratado > 0 && recebido >= contratado - 0.01);
+    let paymentStatus = paymentStatusAtual || null;
+    if (normalizeStr(paymentStatusAtual || '') !== 'cancelado') {
+        if (contratado > 0 && recebido >= contratado - 0.01) paymentStatus = 'Quitado';
+        else if (recebido > 0.01) {
+            paymentStatus = (signalAmount > 0 && recebido <= signalAmount + 0.01 && pendente > 0.01)
+                ? 'Sinal Recebido' : 'Pago Parcial';
+        } else if (signalAmount > 0 || normalizeStr(paymentStatusAtual || '').includes('sinal')) {
+            paymentStatus = 'Aguardando Sinal';
+        }
+    }
+    return { sinalRecebido, paymentStatus };
+}
+
+async function createRecebimentosEventoItem(eventPayload, batchDefaults, receiptContext) {
+    const defaults = { ...batchDefaults, ...(eventPayload || {}) };
+    delete defaults.parcelas;
+    delete defaults.recebidos;
+    delete defaults.pendentes;
+    delete defaults.eventos;
+
+    const ref = await resolveEventoRef(defaults);
+    if (!ref) throw httpError(400, 'Informe o evento: "eventoCodigo" (ex.: "#1211") ou "eventoId".');
+    const evento = await prisma.event.findUnique({
+        where: { id: ref.id },
+        select: {
+            id: true, code: true, date: true, endDate: true, price: true,
+            signalAmount: true, signalReceived: true, paymentStatus: true
+        }
+    });
+    if (!evento) throw httpError(400, 'Evento não encontrado.');
+
+    let rawParcelas = [];
+    if (Array.isArray(eventPayload?.parcelas)) rawParcelas = eventPayload.parcelas;
+    else if (Array.isArray(eventPayload?.recebidos) || Array.isArray(eventPayload?.pendentes)) {
+        rawParcelas = [
+            ...(eventPayload.recebidos || []).map(p => ({ status: 'recebido', ...p })),
+            ...(eventPayload.pendentes || []).map(p => ({ status: 'pendente', ...p }))
+        ];
+    } else if (eventPayload?.valor !== undefined) rawParcelas = [eventPayload];
+    if (rawParcelas.length === 0) {
+        throw httpError(400, `Informe "parcelas" do evento #${evento.code ?? evento.id} (recebidas e/ou pendentes).`);
+    }
+    if (rawParcelas.length > MAX_RECEBIMENTO_PARCELAS) {
+        throw httpError(400, `Parcelas demais para um evento (máximo de ${MAX_RECEBIMENTO_PARCELAS}).`);
+    }
+
+    const parcelas = [];
+    for (const raw of rawParcelas) {
+        const parcela = parseParcelaRecebimento(raw, defaults);
+        parcela.conta = await resolveContaRecebimento(parcela.contaPayload);
+        delete parcela.contaPayload;
+        parcelas.push(parcela);
+    }
+
+    const contratado = round2(evento.price || 0);
+    const { txs: txsExistentes, receivables: pendentesExistentes } = await loadRecebimentoState(evento.id);
+    const recebidoExistente = round2(txsExistentes.reduce((acc, t) => acc + (Number(t.amount) || 0), 0));
+    const pendenteExistente = round2(pendentesExistentes.reduce((acc, r) => acc + (Number(r.amount) || 0), 0));
+
+    // Classifica duplicidade/idempotência antes de validar o total, para o
+    // reenvio idêntico não estourar o contratado.
+    for (const parcela of parcelas) {
+        parcela.acao = 'criar';
+        parcela.existente = null;
+        if (parcela.forcarDuplicado) continue;
+        if (parcela.status === 'recebido') {
+            let existing = null;
+            if (parcela.chaveIdempotencia) {
+                const detId = 'muse_rec_' + crypto.createHash('sha256')
+                    .update(`recebimento|${parcela.chaveIdempotencia}`).digest('hex').slice(0, 24);
+                parcela.deterministicId = detId;
+                existing = txsExistentes.find(t => t.id === detId)
+                    || await prisma.transaction.findUnique({ where: { id: detId } });
+            }
+            if (!existing && parcela.codigoAutenticacao) {
+                const byCode = txsExistentes.find(t => t.receiptAuthCode === parcela.codigoAutenticacao);
+                if (byCode) existing = byCode;
+                else {
+                    const [otherTx, otherMon] = await Promise.all([
+                        prisma.transaction.findFirst({ where: { receiptAuthCode: parcela.codigoAutenticacao }, select: { id: true } }),
+                        prisma.pagamentoMonitor.findFirst({ where: { receiptAuthCode: parcela.codigoAutenticacao }, select: { id: true } })
+                    ]);
+                    if (otherTx || otherMon) {
+                        parcela.acao = 'conflito';
+                        parcela.erro = 'Este código de autenticação já foi lançado fora deste recebimento. Confira para não duplicar.';
+                        continue;
+                    }
+                }
+            }
+            if (!existing) {
+                existing = txsExistentes.find(t => isEventRecebimentoTx(t)
+                    && Math.abs(round2(t.amount) - parcela.valor) <= 0.01
+                    && t.date === parcela.data
+                    && normalizeStr(t.paymentMethod || '') === normalizeStr(parcela.formaPagamento));
+            }
+            if (existing) {
+                const same = Math.abs(round2(existing.amount) - parcela.valor) <= 0.01
+                    && existing.date === parcela.data
+                    && Number(existing.eventId) === Number(evento.id);
+                parcela.acao = same ? 'jaExistia' : 'conflito';
+                parcela.existente = existing;
+                if (!same) parcela.erro = 'Já existe lançamento com este código/chave, mas com valores diferentes. Não sobrescrevi.';
+            }
+        } else {
+            let existing = null;
+            if (parcela.chaveIdempotencia && prisma.eventReceivable) {
+                existing = pendentesExistentes.find(r => r.idempotencyKey === parcela.chaveIdempotencia)
+                    || await prisma.eventReceivable.findFirst({ where: { idempotencyKey: parcela.chaveIdempotencia } }).catch(() => null);
+                if (existing && Number(existing.eventId) !== Number(evento.id)) {
+                    parcela.acao = 'conflito';
+                    parcela.erro = 'Esta chave de idempotência já foi usada em outro evento.';
+                    continue;
+                }
+            }
+            if (!existing) {
+                existing = pendentesExistentes.find(r => Math.abs(round2(r.amount) - parcela.valor) <= 0.01
+                    && r.dueDate === parcela.previsao
+                    && normalizeStr(r.paymentMethod || '') === normalizeStr(parcela.formaPrevista || ''));
+            }
+            if (existing) {
+                const same = Math.abs(round2(existing.amount) - parcela.valor) <= 0.01
+                    && existing.dueDate === parcela.previsao;
+                parcela.acao = same ? 'jaExistia' : 'conflito';
+                parcela.existente = existing;
+                if (!same) parcela.erro = 'Já existe parcela pendente com esta chave, mas com valores diferentes. Não sobrescrevi.';
+            }
+        }
+    }
+
+    const novasRecebidas = parcelas.filter(p => p.acao === 'criar' && p.status === 'recebido')
+        .reduce((acc, p) => acc + p.valor, 0);
+    const novasPendentes = parcelas.filter(p => p.acao === 'criar' && p.status === 'pendente')
+        .reduce((acc, p) => acc + p.valor, 0);
+    const permitirAcima = parseBooleanFlag(defaults.permitirAcimaContratado ?? defaults.forcarAcimaContratado, false);
+    if (contratado > 0 && !permitirAcima
+        && recebidoExistente + pendenteExistente + novasRecebidas + novasPendentes > contratado + 0.01) {
+        throw httpError(400,
+            `Recebido + pendente passaria do contratado do evento #${evento.code ?? evento.id} `
+            + `(contratado R$ ${contratado}; já lançado R$ ${round2(recebidoExistente + pendenteExistente)}; `
+            + `novo R$ ${round2(novasRecebidas + novasPendentes)}). `
+            + 'Corrija os valores ou reenvie com "permitirAcimaContratado": true após confirmação.');
+    }
+
+    const resultados = [];
+    let temSinalRecebido = txsExistentes.some(t => isEventRecebimentoTx(t)
+        && /sinal|entrada/i.test(String(t.description || '')));
+
+    for (const parcela of parcelas) {
+        if (parcela.acao === 'jaExistia') {
+            resultados.push({
+                status: 'jaExistia', jaExistia: true,
+                parcela: parcela.status === 'recebido'
+                    ? formatParcelaRecebidaTx(parcela.existente)
+                    : formatParcelaPendenteReceivable(parcela.existente)
+            });
+            if (parcela.ehSinal && parcela.status === 'recebido') temSinalRecebido = true;
+            continue;
+        }
+        if (parcela.acao === 'conflito') {
+            resultados.push({ status: 'conflito', jaExistia: true, erro: parcela.erro });
+            continue;
+        }
+
+        if (parcela.status === 'recebido') {
+            let receiptUrl = null;
+            let authCode = parcela.codigoAutenticacao;
+            if (receiptContext) {
+                const receipt = await receiptContext.ensureUploaded();
+                receiptUrl = receipt?.url || null;
+                authCode = authCode || receiptContext.authCode || null;
+            }
+            const finalId = parcela.deterministicId
+                || `muse_rec_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+            const descricaoBase = parcela.descricao
+                || (parcela.ehSinal ? 'Sinal de recebimento' : 'Recebimento de cliente');
+            const created = await prisma.transaction.create({
+                data: {
+                    id: finalId,
+                    description: `${descricaoBase} — evento #${evento.code ?? evento.id} ${RECEBIMENTO_EVENTO_MARKER}`
+                        + (parcela.observacoes ? ` — ${parcela.observacoes}` : ''),
+                    amount: parcela.valor,
+                    type: 'REVENUE',
+                    date: parcela.data,
+                    category: RECEBIMENTO_EVENTO_CATEGORIA,
+                    paymentMethod: parcela.formaPagamento,
+                    eventId: evento.id,
+                    accountId: parcela.conta.id,
+                    declaredBy: 'Muse',
+                    receiptUrl,
+                    receiptAuthCode: authCode,
+                    createdBy: 'Muse (API)'
+                },
+                include: { account: { select: { name: true, bank: true } } }
+            });
+            if (parcela.ehSinal) temSinalRecebido = true;
+            try {
+                Promise.resolve(logAudit({
+                    entityType: 'Transaction',
+                    entityId: created.id,
+                    action: 'CREATE',
+                    user: { id: 'muse-api', name: 'Muse (API)', email: 'muse@api.local' },
+                    snapshot: {
+                        id: created.id, date: created.date, amount: created.amount,
+                        type: 'REVENUE', category: created.category, eventId: evento.id,
+                        eventoCodigo: evento.code ?? null, tipoParcela: parcela.tipoParcela,
+                        paymentMethod: created.paymentMethod, accountId: created.accountId,
+                        hasReceipt: Boolean(receiptUrl), source: 'muse-api-recebimento-evento'
+                    }
+                })).catch(err => console.error('[muse][audit] erro silencioso:', err));
+            } catch (err) { console.error('[muse][audit] falha síncrona:', err); }
+            resultados.push({ status: 'criado', jaExistia: false, parcela: formatParcelaRecebidaTx(created) });
+        } else {
+            if (!prisma.eventReceivable) {
+                throw httpError(503, 'Tabela de parcelas pendentes (EventReceivable) indisponível. Rode a migração do backend.');
+            }
+            const finalId = parcela.chaveIdempotencia
+                ? 'muse_pend_' + crypto.createHash('sha256')
+                    .update(`recebimento-pendente|${parcela.chaveIdempotencia}`).digest('hex').slice(0, 24)
+                : `muse_pend_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+            const created = await prisma.eventReceivable.create({
+                data: {
+                    id: finalId,
+                    eventId: evento.id,
+                    amount: parcela.valor,
+                    dueDate: parcela.previsao,
+                    paymentMethod: parcela.formaPrevista,
+                    accountId: parcela.conta.id,
+                    description: parcela.descricao
+                        || (parcela.ehSinal ? 'Sinal pendente' : 'Parcela pendente de recebimento'),
+                    notes: parcela.observacoes,
+                    status: 'Pendente',
+                    source: 'muse-api',
+                    idempotencyKey: parcela.chaveIdempotencia,
+                    createdBy: 'Muse (API)'
+                },
+                include: { account: { select: { name: true, bank: true } } }
+            });
+            try {
+                Promise.resolve(logAudit({
+                    entityType: 'EventReceivable',
+                    entityId: created.id,
+                    action: 'CREATE',
+                    user: { id: 'muse-api', name: 'Muse (API)', email: 'muse@api.local' },
+                    snapshot: {
+                        id: created.id, eventId: evento.id, eventoCodigo: evento.code ?? null,
+                        amount: created.amount, dueDate: created.dueDate,
+                        paymentMethod: created.paymentMethod, accountId: created.accountId,
+                        tipoParcela: parcela.tipoParcela, source: 'muse-api-recebimento-evento'
+                    }
+                })).catch(err => console.error('[muse][audit] erro silencioso:', err));
+            } catch (err) { console.error('[muse][audit] falha síncrona:', err); }
+            resultados.push({ status: 'criado', jaExistia: false, parcela: formatParcelaPendenteReceivable(created) });
+        }
+    }
+
+    const recebidoTotal = round2(recebidoExistente + novasRecebidas);
+    const pendenteTotal = round2(pendenteExistente + novasPendentes);
+    const derived = deriveRecebimentoStatus({
+        contratado,
+        recebido: recebidoTotal,
+        pendente: pendenteTotal,
+        signalAmount: round2(evento.signalAmount || 0),
+        signalReceivedAtual: evento.signalReceived,
+        paymentStatusAtual: evento.paymentStatus,
+        temSinalRecebido
+    });
+
+    let eventoAtualizado = false;
+    const updateData = {};
+    if (derived.sinalRecebido !== Boolean(evento.signalReceived)) updateData.signalReceived = derived.sinalRecebido;
+    if (derived.paymentStatus && derived.paymentStatus !== evento.paymentStatus) {
+        updateData.paymentStatus = derived.paymentStatus;
+    }
+    if (Object.keys(updateData).length > 0 && prisma.event.update) {
+        updateData.updatedBy = 'Muse (API)';
+        await prisma.event.update({ where: { id: evento.id }, data: updateData });
+        eventoAtualizado = true;
+        try {
+            Promise.resolve(logAudit({
+                entityType: 'Event',
+                entityId: String(evento.id),
+                action: 'UPDATE',
+                user: { id: 'muse-api', name: 'Muse (API)', email: 'muse@api.local' },
+                snapshot: {
+                    eventoCodigo: evento.code ?? null,
+                    signalReceived: { old: Boolean(evento.signalReceived), new: derived.sinalRecebido },
+                    paymentStatus: { old: evento.paymentStatus || null, new: derived.paymentStatus },
+                    recebido: recebidoTotal, pendente: pendenteTotal, contratado,
+                    source: 'muse-api-recebimento-evento'
+                }
+            })).catch(err => console.error('[muse][audit] erro silencioso:', err));
+        } catch (err) { console.error('[muse][audit] falha síncrona:', err); }
+    }
+
+    return {
+        eventoCodigo: evento.code ?? null,
+        eventoId: evento.id,
+        dataEvento: evento.date,
+        contratado,
+        recebido: recebidoTotal,
+        pendente: pendenteTotal,
+        saldoSemParcela: round2(contratado - recebidoTotal - pendenteTotal),
+        sinal: round2(evento.signalAmount || 0),
+        sinalRecebido: derived.sinalRecebido,
+        statusPagamento: derived.paymentStatus,
+        eventoAtualizado,
+        resultados
+    };
+}
+
+/**
+ * Lança recebimentos de clientes por evento, em lote: parcelas recebidas
+ * viram Transaction REVENUE vinculada ao evento (categoria "Recebimento de
+ * evento", excluída dos resumos que já somam o preço do evento para não
+ * duplicar); parcelas pendentes vão para EventReceivable (previsão/forma
+ * prevista), fora da receita realizada. Atualiza signalReceived/paymentStatus
+ * de forma derivada, sem tocar paymentDetails. Resultado por evento/parcela.
+ */
+async function createEventRecebimentosFromMuse({ file, payload = {} } = {}) {
+    let eventosPayload;
+    if (Array.isArray(payload.eventos)) eventosPayload = payload.eventos;
+    else if (payload.eventoCodigo || payload.eventoId || payload.parcelas || payload.recebidos || payload.pendentes) {
+        eventosPayload = [payload];
+    } else {
+        throw httpError(400, 'Informe "eventos" (lista) ou um evento com "eventoCodigo" e "parcelas".');
+    }
+    if (eventosPayload.length === 0) throw httpError(400, 'A lista "eventos" está vazia.');
+    if (eventosPayload.length > MAX_RECEBIMENTO_EVENTOS) {
+        throw httpError(400, `Lote muito grande (máximo de ${MAX_RECEBIMENTO_EVENTOS} eventos por chamada).`);
+    }
+
+    const batchDefaults = { ...payload };
+    delete batchDefaults.eventos;
+    delete batchDefaults.parcelas;
+    delete batchDefaults.recebidos;
+    delete batchDefaults.pendentes;
+    delete batchDefaults.comprovanteBase64;
+    delete batchDefaults.comprovanteMimeType;
+    delete batchDefaults.comprovanteNomeArquivo;
+
+    const validatedFile = normalizeUploadedReceiptFile(file, payload);
+    const batchAuthCode = String(payload.codigoAutenticacao ?? payload.receiptAuthCode ?? '').trim().slice(0, 120) || null;
+    let uploadPromise = null;
+    const receiptContext = (validatedFile || batchAuthCode) ? {
+        authCode: batchAuthCode,
+        ensureUploaded: async () => {
+            if (!validatedFile) return null;
+            if (!uploadPromise) {
+                uploadPromise = uploadReceipt({
+                    file: validatedFile,
+                    user: { name: 'Muse (API)', email: 'muse@api.local' }
+                });
+            }
+            return uploadPromise;
+        }
+    } : null;
+
+    const eventos = [];
+    for (let i = 0; i < eventosPayload.length; i++) {
+        const item = eventosPayload[i];
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+            eventos.push({ indice: i, status: 'erro', erro: 'Item inválido: esperado objeto com eventoCodigo e parcelas.' });
+            continue;
+        }
+        try {
+            const r = await createRecebimentosEventoItem(item, batchDefaults, receiptContext);
+            const criadas = r.resultados.filter(x => x.status === 'criado').length;
+            eventos.push({ indice: i, status: criadas > 0 ? 'criado' : 'jaExistia', ...r });
+        } catch (err) {
+            eventos.push({
+                indice: i,
+                status: 'erro',
+                eventoCodigo: item.eventoCodigo ?? item.codigoEvento ?? null,
+                erro: err?.message || 'Erro ao lançar recebimentos do evento.',
+                ...(err?.status ? { httpStatus: err.status } : {})
+            });
+        }
+    }
+
+    const criados = eventos.reduce((acc, e) => acc + (e.resultados || []).filter(r => r.status === 'criado').length, 0);
+    return {
+        totalEventos: eventosPayload.length,
+        parcelasCriadas: criados,
+        eventos
+    };
+}
+
+/**
+ * Consulta recebimentos por período (data do evento) e/ou evento específico:
+ * contratado, recebido, pendente, saldo, parcelas e próxima previsão.
+ * Base do balanço de caixa semanal.
+ */
+async function listEventRecebimentos({ inicio, fim, eventoCodigo, eventoId } = {}) {
+    let eventos;
+    let periodo = null;
+    if (eventoCodigo || eventoId) {
+        const ref = await resolveEventoRef({ eventoCodigo, eventoId });
+        const ev = await prisma.event.findUnique({
+            where: { id: ref.id },
+            select: {
+                id: true, code: true, date: true, endDate: true, price: true,
+                signalAmount: true, signalReceived: true, paymentStatus: true, eventType: true, status: true
+            }
+        });
+        eventos = ev ? [ev] : [];
+    } else {
+        const range = resolveDateRange(inicio, fim, { defaultToCurrentMonth: true });
+        periodo = { inicio: range.inicio, fim: range.fim };
+        eventos = await prisma.event.findMany({
+            where: {
+                date: { lte: range.fim },
+                OR: [
+                    { endDate: { gte: range.inicio } },
+                    { date: { gte: range.inicio } }
+                ]
+            },
+            select: {
+                id: true, code: true, date: true, endDate: true, price: true,
+                signalAmount: true, signalReceived: true, paymentStatus: true, eventType: true, status: true
+            },
+            orderBy: { date: 'asc' }
+        });
+        eventos = eventos.filter(ev => ev.eventType !== 'meeting'
+            && normalizeStr(ev.status || '') !== 'cancelado');
+    }
+
+    const resultado = [];
+    for (const evento of eventos) {
+        const { txs, receivables } = await loadRecebimentoState(evento.id);
+        const contratado = round2(evento.price || 0);
+        const recebido = round2(txs.reduce((acc, t) => acc + (Number(t.amount) || 0), 0));
+        const pendente = round2(receivables.reduce((acc, r) => acc + (Number(r.amount) || 0), 0));
+        const temSinalRecebido = txs.some(t => isEventRecebimentoTx(t)
+            && /sinal|entrada/i.test(String(t.description || '')));
+        const derived = deriveRecebimentoStatus({
+            contratado, recebido, pendente,
+            signalAmount: round2(evento.signalAmount || 0),
+            signalReceivedAtual: evento.signalReceived,
+            paymentStatusAtual: evento.paymentStatus,
+            temSinalRecebido
+        });
+        const proxima = receivables.length > 0 ? receivables[0] : null;
+        resultado.push({
+            eventoCodigo: evento.code ?? null,
+            eventoId: evento.id,
+            dataEvento: evento.date,
+            contratado,
+            recebido,
+            pendente,
+            saldoSemParcela: round2(contratado - recebido - pendente),
+            sinal: round2(evento.signalAmount || 0),
+            sinalRecebido: derived.sinalRecebido,
+            statusPagamento: derived.paymentStatus,
+            proximaPrevisao: proxima ? proxima.dueDate : null,
+            formaPrevista: proxima ? (proxima.paymentMethod || null) : null,
+            parcelasRecebidas: txs.map(formatParcelaRecebidaTx),
+            parcelasPendentes: receivables.map(formatParcelaPendenteReceivable)
+        });
+    }
+
+    return {
+        periodo,
+        totalEventos: resultado.length,
+        totais: {
+            contratado: round2(resultado.reduce((acc, e) => acc + e.contratado, 0)),
+            recebido: round2(resultado.reduce((acc, e) => acc + e.recebido, 0)),
+            pendente: round2(resultado.reduce((acc, e) => acc + e.pendente, 0)),
+            saldoSemParcela: round2(resultado.reduce((acc, e) => acc + e.saldoSemParcela, 0))
+        },
+        eventos: resultado
+    };
+}
+
 /**
  * Lê e extrai dados de um comprovante com IA (dry-run, sem gravar no banco nem fazer upload).
  */
@@ -2698,5 +3344,7 @@ module.exports = {
     updateExpenseFromMuse,
     createMonitorPaymentFromMuse,
     createFolhaPontoFromMuse,
-    listFolhaPonto
+    listFolhaPonto,
+    createEventRecebimentosFromMuse,
+    listEventRecebimentos
 };

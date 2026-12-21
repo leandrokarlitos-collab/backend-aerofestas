@@ -1,6 +1,6 @@
 # API Privada do Muse — Sistema Operante (Aero Festas)
 
-Integração dedicada em `/api/muse/*` para permitir ao Muse consultar a **agenda**, a **disponibilidade/estoque**, o **resumo financeiro**, **lançar/editar gastos com comprovante (inclusive atribuídos a um evento)** e **lançar pagamentos de monitores e folha de ponto de diaristas em lote**, sem expor credenciais de administrador, CPF/CNPJ, contratos ou dados bancários sensíveis.
+Integração dedicada em `/api/muse/*` para permitir ao Muse consultar a **agenda**, a **disponibilidade/estoque**, o **resumo financeiro**, **lançar/editar gastos com comprovante (inclusive atribuídos a um evento)** e **lançar pagamentos de monitores, folha de ponto de diaristas e recebimentos de clientes por evento em lote**, sem expor credenciais de administrador, CPF/CNPJ, contratos ou dados bancários sensíveis.
 
 ---
 
@@ -35,7 +35,7 @@ Integração dedicada em `/api/muse/*` para permitir ao Muse consultar a **agend
   - Chaves enviadas na URL (`?api_key=`, `?token=`, `?key=`) são **recusadas (`401`)**.
 - **Métodos permitidos:**
   - `GET` (e `HEAD`) em todos os endpoints abaixo.
-  - `POST` **somente** em `/api/muse/financeiro/comprovantes/analisar`, `/api/muse/financeiro/gastos`, `/api/muse/financeiro/pagamentos-monitores` e `/api/muse/financeiro/folha-ponto`.
+  - `POST` **somente** em `/api/muse/financeiro/comprovantes/analisar`, `/api/muse/financeiro/gastos`, `/api/muse/financeiro/pagamentos-monitores`, `/api/muse/financeiro/folha-ponto` e `/api/muse/financeiro/recebimentos-eventos`.
   - `PATCH` **somente** em `/api/muse/financeiro/gastos/:id` (edição de gasto existente).
   - Qualquer `PUT`, `DELETE`, `PATCH` em outras rotas ou `POST` em outras rotas retorna `405 Method Not Allowed`.
 - **Rate limit:**
@@ -111,6 +111,11 @@ Lista diárias/pagamentos de monitores (`inicio`, `fim`, `status`: `Executado` |
 
 #### `GET /api/muse/financeiro/folha-ponto`
 Lista a folha de ponto de diaristas lançada pela API (um `PagamentoMonitor` por dia, marcado com `descricao: "Folha de ponto diarista"`). Query params: `inicio`, `fim` (padrão: mês atual; máx `90` dias), `status` (`Executado` | `Pendente` | `todos`), `monitorId` ou `monitorNome` (busca parcial, sem acento). Resposta: `{ periodo, totalRegistros, totalMinutos, totalHoras, totalPago, totalPendente, lancamentos: [{ id, data, dataPagamento, monitorId, monitorNome, minutosTrabalhados, horasTrabalhadas, valorHora, valorHoras, adicional, total, statusPagamento, horaEntrada, horaSaida, eventoId, temComprovante, observacoes }] }`.
+
+#### `GET /api/muse/financeiro/recebimentos-eventos`
+Consulta recebimentos de clientes por evento: contratado, recebido, pendente, saldo sem parcela, sinal/status derivados, parcelas recebidas/pendentes e próxima previsão (data + forma prevista). Base do balanço de caixa semanal.
+- **Query params:** `inicio`, `fim` (data do evento; padrão: mês atual; máx `90` dias) **ou** `eventoCodigo` (ex.: `1211` ou `%231211`) / `eventoId` para um evento só.
+- **Resposta `200`:** `{ periodo, totalEventos, totais: { contratado, recebido, pendente, saldoSemParcela }, eventos: [{ eventoCodigo, eventoId, dataEvento, contratado, recebido, pendente, saldoSemParcela, sinal, sinalRecebido, statusPagamento, proximaPrevisao, formaPrevista, parcelasRecebidas: [{ id, status, valor, data, formaPagamento, conta, descricao, temComprovante }], parcelasPendentes: [{ id, status, valor, previsao, formaPrevista, contaPrevista, descricao, observacoes }] }] }`
 
 #### `GET /api/muse/financeiro/opcoes`
 Lista categorias de gasto, contas bancárias cadastradas (sem agência/número), monitores cadastrados (somente `id`/`nome`/`status`, sem dados pessoais), formas de pagamento e detalhes válidos para auxiliar o Muse ao lançar despesas e pagamentos de monitores.
@@ -216,6 +221,17 @@ Lança folha de ponto de diarista(s) em lote: um `PagamentoMonitor` por dia trab
   }
   ```
 
+#### `POST /api/muse/financeiro/recebimentos-eventos`
+Lança recebimentos de clientes por evento, em lote (máx. 20 eventos, 24 parcelas por evento), com auditoria `CREATE` como `Muse (API)`. Escopo `finance:write`.
+- **Modelo:** parcela **recebida** vira `Transaction` `REVENUE` vinculada ao evento, categoria `"Recebimento de evento"` e marcador `[recebimento-evento]` na descrição. Como os resumos já somam o preço contratado do evento, esse recebimento é **excluído da receita manual** nos resumos (Muse, `routes/finance.js` e Dashboard) para não duplicar; ele aparece à parte como `recebimentosEventosRealizados` no resumo do Muse. Parcela **pendente** vai para a tabela própria `EventReceivable` (previsão + forma prevista), fora da receita realizada — previsão nunca contamina relatório de receita por data.
+- **Entrada (JSON):** `{ "eventos": [ { "eventoCodigo": "#1211", "parcelas": [ ... ] } ] }`, ou um evento só no corpo, ou `recebidos`/`pendentes` separados por evento. Campos do lote valem como padrão.
+  - Parcela recebida: `{ "status": "recebido", "valor": 300, "data": "2026-12-10", "formaPagamento": "PIX", "contaNome": "Neon (Conta de Pagamentos)", "tipoParcela": "sinal", "codigoAutenticacao": "E2E...", "chaveIdempotencia": "..." }` — `formaPagamento` é obrigatória e validada (`PIX`, `Cartão de Crédito`, `Cartão de Débito`, `Dinheiro`, `Boleto`, `Transferência`); `data` padrão hoje; conta opcional validada.
+  - Parcela pendente: `{ "status": "pendente", "valor": 700, "previsao": "2027-01-15", "formaPrevista": "Boleto", "contaPrevista": "...", "observacoes": "..." }` — `previsao` (`YYYY-MM-DD`) é obrigatória; forma/conta previstas opcionais e validadas.
+  - Comprovante opcional do lote (`comprovanteBase64` ou multipart `comprovante`, até 15 MB) é anexado às parcelas recebidas criadas.
+- **Validações:** evento precisa existir; valores > 0; recebido + pendente (existente + novo) não pode passar do contratado sem `"permitirAcimaContratado": true` explícito.
+- **Anti-duplicidade/idempotência:** mesmo `codigoAutenticacao` ou `chaveIdempotencia` reenviado com os mesmos valores retorna `jaExistia` sem duplicar; com valores diferentes retorna `conflito` e não sobrescreve. Mesma parcela (evento + valor + data/previsão + forma) também é idempotente. `forcarDuplicado: true` só após confirmação.
+- **Status derivado do evento:** após lançar, `signalReceived` e `paymentStatus` são atualizados de forma coerente (`Aguardando Sinal` / `Sinal Recebido` / `Pago Parcial` / `Quitado`), sem apagar `paymentDetails` manual e sem reabrir evento cancelado.
+- **Resposta `201`** (se ao menos uma parcela foi criada; senão `200`): `{ totalEventos, parcelasCriadas, eventos: [{ indice, status, eventoCodigo, contratado, recebido, pendente, saldoSemParcela, sinal, sinalRecebido, statusPagamento, eventoAtualizado, resultados: [{ status, jaExistia, parcela?, erro? }] }] }` — erro de um evento não derruba os demais.
 ---
 
 ## 4. Códigos de Erro Comuns
@@ -225,6 +241,6 @@ Lança folha de ponto de diarista(s) em lote: um `PagamentoMonitor` por dia trab
 - `403`: chave válida, mas sem o escopo exigido pela rota (`agenda:read`, `finance:read` ou `finance:write`).
 - `404`: evento ou gasto não encontrado.
 - `405`: método HTTP não permitido nesta rota.
-- `409`: possível comprovante/gasto/pagamento de monitor duplicado (use `forcarDuplicado: true` apenas após confirmação).
+- `409`: possível comprovante/gasto/pagamento de monitor/recebimento duplicado (use `forcarDuplicado: true` apenas após confirmação).
 - `429`: limite de requisições excedido.
 - `503`: `MUSE_API_KEY_HASH` não configurada na Railway (ou `GEMINI_API_KEY` ausente quando necessária).

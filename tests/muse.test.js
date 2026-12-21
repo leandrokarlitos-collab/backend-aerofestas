@@ -24,6 +24,7 @@ const mockState = {
     expenseCategories: [],
     bankAccounts: [],
     vehicles: [],
+    eventReceivables: [],
     auditLogs: [],
     uploadCalls: [],
     aiParseCalls: [],
@@ -34,11 +35,43 @@ const mockState = {
 
 const mockPrisma = {
     event: {
-        findMany: async () => mockState.events,
+        findMany: async ({ where } = {}) => {
+            let list = mockState.events.slice();
+            if (where?.date?.lte) list = list.filter(e => e.date <= where.date.lte);
+            return list;
+        },
         findUnique: async ({ where }) => {
             if (where.id !== undefined) return mockState.events.find(e => e.id === where.id) || null;
             if (where.code !== undefined) return mockState.events.find(e => e.code === where.code) || null;
             return null;
+        },
+        update: async ({ where, data }) => {
+            const ev = mockState.events.find(e => e.id === where.id);
+            if (!ev) throw new Error('Event not found');
+            Object.assign(ev, data);
+            return ev;
+        }
+    },
+    eventReceivable: {
+        findMany: async ({ where } = {}) => {
+            let list = mockState.eventReceivables.slice();
+            if (where?.eventId !== undefined) list = list.filter(r => r.eventId === where.eventId);
+            if (where?.status) list = list.filter(r => r.status === where.status);
+            return list.sort((a, b) => String(a.dueDate).localeCompare(String(b.dueDate)));
+        },
+        findFirst: async ({ where } = {}) => {
+            if (where?.idempotencyKey) {
+                return mockState.eventReceivables.find(r => r.idempotencyKey === where.idempotencyKey) || null;
+            }
+            return null;
+        },
+        create: async ({ data }) => {
+            const acc = data.accountId
+                ? mockState.bankAccounts.find(a => a.id === data.accountId) || null
+                : null;
+            const created = { ...data, account: acc ? { name: acc.name, bank: acc.bank } : null };
+            mockState.eventReceivables.push(created);
+            return created;
         }
     },
     toy: {
@@ -53,6 +86,7 @@ const mockPrisma = {
             if (where?.amount?.gte !== undefined) list = list.filter(t => t.amount >= where.amount.gte);
             if (where?.amount?.lte !== undefined) list = list.filter(t => t.amount <= where.amount.lte);
             if (where?.category) list = list.filter(t => t.category === where.category);
+            if (where?.eventId !== undefined) list = list.filter(t => t.eventId === where.eventId);
             if (where?.id?.not) list = list.filter(t => t.id !== where.id.not);
             if (take) list = list.slice(0, take);
             return list;
@@ -224,6 +258,7 @@ function resetMocks() {
     mockState.bankAccounts = [
         { id: 'acc-1', name: 'Conta Principal', bank: 'Inter', type: 'Corrente', agency: '0001', number: '99999-1' }
     ];
+    mockState.eventReceivables = [];
     mockState.vehicles = [{ id: 1, name: 'Hilux Branca', plate: 'ABC-1234', active: true }];
     mockState.auditLogs = [];
     mockState.uploadCalls = [];
@@ -347,6 +382,14 @@ test('middleware/museAuth: fail-closed, autenticação, escopos e restrição de
             nextCalled = false;
             restrictMuseMethods({ method: 'POST', path: '/financeiro/folha-ponto' }, makeRes(), () => { nextCalled = true; });
             assert.equal(nextCalled, true);
+
+            nextCalled = false;
+            restrictMuseMethods({ method: 'POST', path: '/financeiro/recebimentos-eventos' }, makeRes(), () => { nextCalled = true; });
+            assert.equal(nextCalled, true);
+
+            const resDeleteRecebimentos = makeRes();
+            restrictMuseMethods({ method: 'DELETE', path: '/financeiro/recebimentos-eventos' }, resDeleteRecebimentos, () => {});
+            assert.equal(resDeleteRecebimentos.statusCode, 405);
 
             const resDeleteFolha = makeRes();
             restrictMuseMethods({ method: 'DELETE', path: '/financeiro/folha-ponto' }, resDeleteFolha, () => {});
@@ -1054,4 +1097,134 @@ test('MuseService folha de ponto: comprovante consolidado anexado a todos os dia
     assert.equal(res2.jaExistiam, 2);
     assert.equal(mockState.monitorPayments.length, 2);
     assert.equal(mockState.uploadCalls.length, 1);
+});
+
+test('MuseService recebimentos por evento: recebido, pendente, status derivado, duplicidade e consulta', async () => {
+    resetMocks();
+    mockState.events = [
+        {
+            id: 1796740494000, code: 1211, eventType: 'event', status: 'cadastro_completo',
+            date: '2026-12-18', endDate: null, price: 1000, signalAmount: 300,
+            signalReceived: false, paymentStatus: 'Aguardando Sinal', paymentDetails: 'recado interno'
+        },
+        {
+            id: 1797451004337, code: 1216, eventType: 'event', status: 'cadastro_completo',
+            date: '2026-12-19', endDate: null, price: 950, signalAmount: 285,
+            signalReceived: true, paymentStatus: 'Aguardando Sinal', paymentDetails: null
+        }
+    ];
+
+    const lote = {
+        eventos: [
+            {
+                eventoCodigo: '#1211',
+                parcelas: [
+                    { status: 'recebido', tipoParcela: 'sinal', valor: 300, data: '2026-12-10', formaPagamento: 'PIX', contaNome: 'Conta Principal', codigoAutenticacao: 'E2E-REC-1', chaveIdempotencia: 'rec-1211-sinal' },
+                    { status: 'pendente', valor: 700, previsao: '2027-01-15', formaPrevista: 'Boleto', chaveIdempotencia: 'rec-1211-restante' }
+                ]
+            },
+            {
+                eventoCodigo: 1216,
+                parcelas: [
+                    { status: 'recebido', valor: 950, data: '2026-12-19', formaPagamento: 'Dinheiro' }
+                ]
+            }
+        ]
+    };
+    const criado = await MuseService.createEventRecebimentosFromMuse({ payload: lote });
+    assert.equal(criado.parcelasCriadas, 3);
+    const ev1211 = criado.eventos[0];
+    assert.equal(ev1211.contratado, 1000);
+    assert.equal(ev1211.recebido, 300);
+    assert.equal(ev1211.pendente, 700);
+    assert.equal(ev1211.saldoSemParcela, 0);
+    assert.equal(ev1211.sinalRecebido, true);
+    assert.equal(ev1211.statusPagamento, 'Sinal Recebido');
+    assert.equal(mockState.events[0].signalReceived, true);
+    assert.equal(mockState.events[0].paymentStatus, 'Sinal Recebido');
+    assert.equal(mockState.events[0].paymentDetails, 'recado interno');
+    const ev1216 = criado.eventos[1];
+    assert.equal(ev1216.statusPagamento, 'Quitado');
+    assert.equal(mockState.events[1].paymentStatus, 'Quitado');
+
+    // Recebido virou Transaction REVENUE vinculada; pendente ficou fora dela.
+    const revs = mockState.transactions.filter(t => t.type === 'REVENUE');
+    assert.equal(revs.length, 2);
+    assert.equal(revs[0].category, 'Recebimento de evento');
+    assert.equal(revs[0].eventId, 1796740494000);
+    assert.equal(mockState.eventReceivables.length, 1);
+    assert.equal(mockState.eventReceivables[0].dueDate, '2027-01-15');
+    assert.equal(mockState.eventReceivables[0].paymentMethod, 'Boleto');
+
+    // Reenvio idêntico: idempotente, sem duplicar e sem estourar o contratado.
+    const reenvio = await MuseService.createEventRecebimentosFromMuse({ payload: lote });
+    assert.equal(reenvio.parcelasCriadas, 0);
+    assert.equal(mockState.transactions.filter(t => t.type === 'REVENUE').length, 2);
+    assert.equal(mockState.eventReceivables.length, 1);
+
+    // Mesmo código de autenticação com outro valor: conflito, sem sobrescrever.
+    const conflito = await MuseService.createEventRecebimentosFromMuse({
+        payload: {
+            eventoCodigo: '#1211',
+            permitirAcimaContratado: true,
+            parcelas: [
+                { status: 'recebido', valor: 301, data: '2026-12-11', formaPagamento: 'PIX', codigoAutenticacao: 'E2E-REC-1' }
+            ]
+        }
+    });
+    assert.equal(conflito.eventos[0].resultados[0].status, 'conflito');
+    assert.equal(mockState.transactions.filter(t => t.type === 'REVENUE').length, 2);
+
+    // Acima do contratado sem flag: erro por evento, nada criado.
+    const acima = await MuseService.createEventRecebimentosFromMuse({
+        payload: {
+            eventoCodigo: '#1211',
+            parcelas: [
+                { status: 'pendente', valor: 1, previsao: '2027-02-01', formaPrevista: 'PIX' }
+            ]
+        }
+    });
+    assert.equal(acima.eventos[0].status, 'erro');
+    assert.match(acima.eventos[0].erro, /contratado/);
+    assert.equal(mockState.eventReceivables.length, 1);
+
+    // Validações: forma inválida, pendente sem previsão, evento inexistente.
+    const invalido = await MuseService.createEventRecebimentosFromMuse({
+        payload: {
+            eventos: [
+                { eventoCodigo: '#1211', parcelas: [{ status: 'recebido', valor: 10, formaPagamento: 'Cheque' }] },
+                { eventoCodigo: '#1216', parcelas: [{ status: 'pendente', valor: 10 }] },
+                { eventoCodigo: '#999999', parcelas: [{ status: 'pendente', valor: 10, previsao: '2027-01-01' }] }
+            ]
+        }
+    });
+    assert.deepEqual(invalido.eventos.map(e => e.status), ['erro', 'erro', 'erro']);
+
+    // Consulta da semana: contratado/recebido/pendente e próxima previsão.
+    const consulta = await MuseService.listEventRecebimentos({ inicio: '2026-12-14', fim: '2026-12-20' });
+    assert.equal(consulta.totalEventos, 2);
+    assert.equal(consulta.totais.contratado, 1950);
+    assert.equal(consulta.totais.recebido, 1250);
+    assert.equal(consulta.totais.pendente, 700);
+    const c1211 = consulta.eventos.find(e => e.eventoCodigo === 1211);
+    assert.equal(c1211.proximaPrevisao, '2027-01-15');
+    assert.equal(c1211.formaPrevista, 'Boleto');
+    assert.equal(c1211.parcelasRecebidas.length, 1);
+    assert.equal(c1211.parcelasPendentes.length, 1);
+
+    const porEvento = await MuseService.listEventRecebimentos({ eventoCodigo: '#1216' });
+    assert.equal(porEvento.totalEventos, 1);
+    assert.equal(porEvento.eventos[0].statusPagamento, 'Quitado');
+
+    // Resumo mensal não duplica: preço do evento + receita manual avulsa,
+    // sem somar de novo o recebimento vinculado.
+    mockState.transactions.push({
+        id: 'rev-avulsa', type: 'REVENUE', date: '2026-12-05', description: 'Entrada avulsa',
+        amount: 200, category: 'Outros', paymentMethod: 'PIX', accountId: null, eventId: null
+    });
+    const resumo = await MuseService.getFinanceSummary({ mes: 12, ano: 2026 });
+    assert.equal(resumo.receitas.eventos, 1950);
+    assert.equal(resumo.receitas.receitasManuais, 200);
+    assert.equal(resumo.receitas.recebimentosEventosRealizados, 1250);
+    assert.equal(resumo.receitas.total, 2150);
 });

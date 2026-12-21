@@ -1678,7 +1678,7 @@
                     // Eventos multi-dia que cruzam a virada de mês entram proporcionalmente pelos
                     // dias ativos que caem NESTE mês (rateio por dia).
                     const totalEventos = (eventos || []).reduce((acc, ev) => acc + eventRevenueInMonthDash(ev, year, monthNum - 1), 0);
-                    const totalReceitasManuais = transacoesMes.filter(t => t.type === 'REVENUE').reduce((acc, r) => acc + (parseFloat(r.amount) || 0), 0);
+                    const totalReceitasManuais = transacoesMes.filter(t => t.type === 'REVENUE' && !(t.eventId !== null && t.eventId !== undefined && (t.category === 'Recebimento de evento' || String(t.description || '').includes('[recebimento-evento]')))).reduce((acc, r) => acc + (parseFloat(r.amount) || 0), 0);
                     const totalReceitas = totalEventos + totalReceitasManuais;
 
                     // Calcula despesas
