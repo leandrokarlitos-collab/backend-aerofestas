@@ -230,6 +230,7 @@ Lança recebimentos de clientes por evento, em lote (máx. 20 eventos, 24 parcel
   - Comprovante opcional do lote (`comprovanteBase64` ou multipart `comprovante`, até 15 MB) é anexado às parcelas recebidas criadas.
 - **Validações:** evento precisa existir; valores > 0; recebido + pendente (existente + novo) não pode passar do contratado sem `"permitirAcimaContratado": true` explícito.
 - **Anti-duplicidade/idempotência:** mesmo `codigoAutenticacao` ou `chaveIdempotencia` reenviado com os mesmos valores retorna `jaExistia` sem duplicar; com valores diferentes retorna `conflito` e não sobrescreve. Mesma parcela (evento + valor + data/previsão + forma) também é idempotente. `forcarDuplicado: true` só após confirmação.
+- **Baixa de pendente:** parcela recebida nova com o mesmo valor de uma pendente existente baixa essa pendente (`EventReceivable.status = "Recebido"`) automaticamente, para o mesmo dinheiro não contar duas vezes.
 - **Status derivado do evento:** após lançar, `signalReceived` e `paymentStatus` são atualizados de forma coerente (`Aguardando Sinal` / `Sinal Recebido` / `Pago Parcial` / `Quitado`), sem apagar `paymentDetails` manual e sem reabrir evento cancelado.
 - **Resposta `201`** (se ao menos uma parcela foi criada; senão `200`): `{ totalEventos, parcelasCriadas, eventos: [{ indice, status, eventoCodigo, contratado, recebido, pendente, saldoSemParcela, sinal, sinalRecebido, statusPagamento, eventoAtualizado, resultados: [{ status, jaExistia, parcela?, erro? }] }] }` — erro de um evento não derruba os demais.
 ---

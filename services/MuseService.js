@@ -2513,13 +2513,29 @@ async function createRecebimentosEventoItem(eventPayload, batchDefaults, receipt
         }
     }
 
+    // Baixa automática: parcela recebida nova com o mesmo valor de uma pendente
+    // existente baixa essa pendente (status "Recebido"), para pendente+recebido
+    // não contar o mesmo dinheiro duas vezes.
+    const pendentesParaBaixa = pendentesExistentes.slice();
+    for (const parcela of parcelas) {
+        if (parcela.acao !== 'criar' || parcela.status !== 'recebido') continue;
+        const idx = pendentesParaBaixa.findIndex(r => Math.abs(round2(r.amount) - parcela.valor) <= 0.01);
+        if (idx >= 0) {
+            parcela.baixaReceivableId = pendentesParaBaixa[idx].id;
+            pendentesParaBaixa.splice(idx, 1);
+        }
+    }
+    const totalBaixas = parcelas
+        .filter(p => p.baixaReceivableId)
+        .reduce((acc, p) => acc + p.valor, 0);
+
     const novasRecebidas = parcelas.filter(p => p.acao === 'criar' && p.status === 'recebido')
         .reduce((acc, p) => acc + p.valor, 0);
     const novasPendentes = parcelas.filter(p => p.acao === 'criar' && p.status === 'pendente')
         .reduce((acc, p) => acc + p.valor, 0);
     const permitirAcima = parseBooleanFlag(defaults.permitirAcimaContratado ?? defaults.forcarAcimaContratado, false);
     if (contratado > 0 && !permitirAcima
-        && recebidoExistente + pendenteExistente + novasRecebidas + novasPendentes > contratado + 0.01) {
+        && recebidoExistente + (pendenteExistente - totalBaixas) + novasRecebidas + novasPendentes > contratado + 0.01) {
         throw httpError(400,
             `Recebido + pendente passaria do contratado do evento #${evento.code ?? evento.id} `
             + `(contratado R$ ${contratado}; já lançado R$ ${round2(recebidoExistente + pendenteExistente)}; `
@@ -2579,6 +2595,12 @@ async function createRecebimentosEventoItem(eventPayload, batchDefaults, receipt
                 include: { account: { select: { name: true, bank: true } } }
             });
             if (parcela.ehSinal) temSinalRecebido = true;
+            if (parcela.baixaReceivableId && prisma.eventReceivable?.update) {
+                await prisma.eventReceivable.update({
+                    where: { id: parcela.baixaReceivableId },
+                    data: { status: 'Recebido', updatedBy: 'Muse (API)' }
+                }).catch(err => console.error('[muse][recebimento] falha ao baixar pendente:', err));
+            }
             try {
                 Promise.resolve(logAudit({
                     entityType: 'Transaction',
@@ -2640,7 +2662,7 @@ async function createRecebimentosEventoItem(eventPayload, batchDefaults, receipt
     }
 
     const recebidoTotal = round2(recebidoExistente + novasRecebidas);
-    const pendenteTotal = round2(pendenteExistente + novasPendentes);
+    const pendenteTotal = round2(pendenteExistente - totalBaixas + novasPendentes);
     const derived = deriveRecebimentoStatus({
         contratado,
         recebido: recebidoTotal,

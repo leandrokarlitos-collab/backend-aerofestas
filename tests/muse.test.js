@@ -72,6 +72,12 @@ const mockPrisma = {
             const created = { ...data, account: acc ? { name: acc.name, bank: acc.bank } : null };
             mockState.eventReceivables.push(created);
             return created;
+        },
+        update: async ({ where, data }) => {
+            const rec = mockState.eventReceivables.find(r => r.id === where.id);
+            if (!rec) throw new Error('EventReceivable not found');
+            Object.assign(rec, data);
+            return rec;
         }
     },
     toy: {
@@ -1227,4 +1233,21 @@ test('MuseService recebimentos por evento: recebido, pendente, status derivado, 
     assert.equal(resumo.receitas.receitasManuais, 200);
     assert.equal(resumo.receitas.recebimentosEventosRealizados, 1250);
     assert.equal(resumo.receitas.total, 2150);
+
+    // Baixa automática: pagar a parcela pendente do #1211 baixa o EventReceivable
+    // e quita o evento, sem estourar o contratado.
+    const baixa = await MuseService.createEventRecebimentosFromMuse({
+        payload: {
+            eventoCodigo: '#1211',
+            parcelas: [
+                { status: 'recebido', valor: 700, data: '2027-01-15', formaPagamento: 'Boleto' }
+            ]
+        }
+    });
+    assert.equal(baixa.eventos[0].status, 'criado');
+    assert.equal(baixa.eventos[0].recebido, 1000);
+    assert.equal(baixa.eventos[0].pendente, 0);
+    assert.equal(baixa.eventos[0].statusPagamento, 'Quitado');
+    assert.equal(mockState.eventReceivables[0].status, 'Recebido');
+    assert.equal(mockState.events[0].paymentStatus, 'Quitado');
 });
