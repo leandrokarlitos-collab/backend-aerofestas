@@ -1137,6 +1137,13 @@
 
             // --- CARREGAMENTO DE DADOS (Eventos, Datas, Tarefas) ---
 
+            function isCancelledEvent(ev) {
+                if (!ev) return true;
+                const status = String(ev.status || '').trim().toLowerCase();
+                const paymentStatus = String(ev.paymentStatus || '').trim().toLowerCase();
+                return status === 'cancelado' || paymentStatus === 'cancelado';
+            }
+
             // [v3] Preenche o 4º KPI (Próximo evento)
             function formatDashboardEventTime(ev, compact = false) {
                 if (!ev) return '';
@@ -1187,7 +1194,7 @@
                 today.setHours(0, 0, 0, 0);
 
                 const upcomingEvents = events
-                    .filter(event => new Date(event.date + 'T00:00:00') >= today)
+                    .filter(event => !isCancelledEvent(event) && new Date(event.date + 'T00:00:00') >= today)
                     .sort((a, b) => new Date(a.date) - new Date(b.date))
                     .slice(0, 5);
 
@@ -1203,7 +1210,7 @@
                     const ultimoDia = `${ym}-${String(new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate()).padStart(2, '0')}`;
                     const doMes = events.filter(e =>
                         e.eventType !== 'meeting' &&
-                        e.status !== 'cancelado' && e.paymentStatus !== 'Cancelado' &&
+                        !isCancelledEvent(e) &&
                         (e.date || '') <= ultimoDia && (e.endDate || e.date || '') >= primeiroDia);
                     const executados = doMes.filter(e => e.status === 'concluido').length;
                     kpiEventoMes.textContent = `${executados} executado${executados === 1 ? '' : 's'} · ${doMes.length - executados} a executar no mês`;
@@ -1607,7 +1614,9 @@
             }
             // Valor do evento no ano/mês (0-based) — distribui o TOTAL (price) pelo PESO (valor real)
             // de cada dia; conserva sempre o total (nunca infla, mesmo em valor fechado).
+            // Eventos cancelados e reuniões não contabilizam receita.
             function eventRevenueInMonthDash(ev, year, month0) {
+                if (!ev || ev.eventType === 'meeting' || isCancelledEvent(ev)) return 0;
                 const active = eventActiveDatesDash(ev);
                 if (!active.length) return 0;
                 const ym = `${year}-${String(month0 + 1).padStart(2, '0')}`;
@@ -2278,10 +2287,10 @@
                 const formattedDate = today.toLocaleDateString('pt-BR', { dateStyle: 'full' });
                 const todayISO = today.toISOString().split('T')[0];
 
-                // Pega eventos da API
+                // Pega eventos da API (ignora cancelados)
                 const eventsTodayRaw = await api.getEventos();
                 const eventsToday = eventsTodayRaw
-                    .filter(event => event.date === todayISO)
+                    .filter(event => !isCancelledEvent(event) && event.date === todayISO)
                     .map(event => event.clientName);
 
                 // Pega tarefas do estado local
@@ -2548,7 +2557,7 @@
                     const formattedDate = today.toLocaleDateString('pt-BR', { dateStyle: 'full' });
                     const todayISO = today.toISOString().split('T')[0];
                     const eventsTodayRaw = await api.getEventos();
-                    const eventsToday = eventsTodayRaw.filter(event => event.date === todayISO).map(event => event.clientName);
+                    const eventsToday = eventsTodayRaw.filter(event => !isCancelledEvent(event) && event.date === todayISO).map(event => event.clientName);
                     const tasksToday = taskState.tasks.filter(task => (task.dueDate === todayISO || !task.dueDate) && !task.completed).map(task => task.text);
 
                     currentContext = { events: eventsToday, tasks: tasksToday, date: formattedDate };

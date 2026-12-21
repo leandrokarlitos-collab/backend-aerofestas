@@ -149,7 +149,11 @@ router.get('/dashboard', async (req, res) => {
             },
             include: { externalRentals: true, items: true }
         });
-        const eventosDoMes = events.filter(evt => evt.status !== 'cancelado' && evt.paymentStatus !== 'Cancelado');
+        const eventosDoMes = events.filter(evt =>
+            evt.eventType !== 'meeting' &&
+            String(evt.status || '').trim().toLowerCase() !== 'cancelado' &&
+            String(evt.paymentStatus || '').trim().toLowerCase() !== 'cancelado'
+        );
         // Receita: cada dia com seu VALOR REAL (ver eventRevenueInRange). Eventos multi-dia que
         // cruzam a virada de mês somam, em cada mês, o valor dos dias que caem nele. Eventos por
         // ingresso entram pelo líquido realizado, no mês de início.
