@@ -187,6 +187,21 @@ router.get('/financeiro/pagamentos-monitores', requireMuseScope('finance:read'),
     }
 });
 
+router.get('/financeiro/folha-ponto', requireMuseScope('finance:read'), async (req, res, next) => {
+    try {
+        const data = await MuseService.listFolhaPonto({
+            inicio: req.query.inicio,
+            fim: req.query.fim,
+            status: req.query.status,
+            monitorId: req.query.monitorId,
+            monitorNome: req.query.monitorNome || req.query.nome
+        });
+        res.json(data);
+    } catch (err) {
+        handleMuseRouteError(err, res, next);
+    }
+});
+
 router.get('/financeiro/opcoes', requireMuseScope('finance:read'), async (req, res, next) => {
     try {
         const data = await MuseService.getFinanceOptions();
@@ -251,6 +266,25 @@ router.post(
                 payload: req.body || {}
             });
             res.status(result.jaExistia ? 200 : 201).json(result);
+        } catch (err) {
+            handleMuseRouteError(err, res, next);
+        }
+    }
+);
+
+router.post(
+    '/financeiro/folha-ponto',
+    requireMuseScope('finance:write'),
+    museWriteLimiter,
+    optionalReceiptUpload,
+    async (req, res, next) => {
+        try {
+            const file = req.files?.comprovante?.[0] || req.files?.file?.[0] || null;
+            const result = await MuseService.createFolhaPontoFromMuse({
+                file,
+                payload: req.body || {}
+            });
+            res.status(result.criados > 0 ? 201 : 200).json(result);
         } catch (err) {
             handleMuseRouteError(err, res, next);
         }

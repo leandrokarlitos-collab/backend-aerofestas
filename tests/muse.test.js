@@ -344,6 +344,14 @@ test('middleware/museAuth: fail-closed, autenticação, escopos e restrição de
             restrictMuseMethods({ method: 'POST', path: '/financeiro/pagamentos-monitores' }, makeRes(), () => { nextCalled = true; });
             assert.equal(nextCalled, true);
 
+            nextCalled = false;
+            restrictMuseMethods({ method: 'POST', path: '/financeiro/folha-ponto' }, makeRes(), () => { nextCalled = true; });
+            assert.equal(nextCalled, true);
+
+            const resDeleteFolha = makeRes();
+            restrictMuseMethods({ method: 'DELETE', path: '/financeiro/folha-ponto' }, resDeleteFolha, () => {});
+            assert.equal(resDeleteFolha.statusCode, 405);
+
             const resDeleteMonitor = makeRes();
             restrictMuseMethods({ method: 'DELETE', path: '/financeiro/pagamentos-monitores' }, resDeleteMonitor, () => {});
             assert.equal(resDeleteMonitor.statusCode, 405);
@@ -908,4 +916,142 @@ test('MuseService gastos com evento: criar por código, editar atribuição e re
         () => MuseService.updateExpenseFromMuse({ id: created.lancamento.id, payload: { eventoId: 123 } }),
         err => err.status === 400
     );
+});
+
+
+test('MuseService folha de ponto: lote, cálculo, idempotência, conflito e leitura', async () => {
+    resetMocks();
+
+    // 1. Lote estilo Samuel: valorHoras explícito + adicional; padrão Pendente
+    const lote = {
+        monitorNome: 'Samuel Souza De Araujo',
+        statusPagamento: 'Pendente',
+        itens: [
+            { data: '2026-12-16', horasTrabalhadas: '7h59', valorHoras: 115.31 },
+            { data: '2026-12-17', horasTrabalhadas: '10h02', valorHoras: 144.93, adicional: 20 }
+        ]
+    };
+    const res = await MuseService.createFolhaPontoFromMuse({ payload: lote });
+    assert.equal(res.criados, 2);
+    assert.equal(res.erros, 0);
+    assert.equal(res.totalLancado, 280.24);
+    assert.equal(res.resultados[0].lancamento.minutosTrabalhados, 479);
+    assert.equal(res.resultados[0].lancamento.horasTrabalhadas, '7h59');
+    assert.equal(res.resultados[0].lancamento.total, 115.31);
+    assert.equal(res.resultados[1].lancamento.minutosTrabalhados, 602);
+    assert.equal(res.resultados[1].lancamento.adicional, 20);
+    assert.equal(res.resultados[1].lancamento.total, 164.93);
+    assert.equal(res.resultados[1].lancamento.statusPagamento, 'Pendente');
+    assert.equal(res.resultados[1].lancamento.dataPagamento, null);
+    assert.equal(mockState.monitorPayments.length, 2);
+    assert.equal(mockState.monitorPayments[0].descricao, 'Folha de ponto diarista');
+    assert.equal(mockState.monitorPayments[0].tipo, 'diaria');
+    assert.match(mockState.monitorPayments[0].observacoes, /\[folha-ponto\] minutos=479/);
+    assert.equal(mockState.auditLogs.length, 2);
+    assert.equal(mockState.auditLogs[0].snapshot.source, 'muse-api-folha-ponto');
+
+    // 2. Reenvio idêntico: idempotente, sem duplicar
+    const res2 = await MuseService.createFolhaPontoFromMuse({ payload: lote });
+    assert.equal(res2.criados, 0);
+    assert.equal(res2.jaExistiam, 2);
+    assert.equal(mockState.monitorPayments.length, 2);
+
+    // 3. Mesmo monitor+data com valor diferente: conflito, sem sobrescrever;
+    //    item inválido no mesmo lote vira erro sem derrubar o item válido
+    const res3 = await MuseService.createFolhaPontoFromMuse({
+        payload: {
+            monitorNome: 'Samuel Souza De Araujo',
+            itens: [
+                { data: '2026-12-16', horasTrabalhadas: '7h59', valorHoras: 999 },
+                { data: '2026-12-18', horasTrabalhadas: '8h00', valorHora: 14.444444, total: 999 },
+                { data: '2026-12-19', minutosTrabalhados: 480, valorHora: 15, statusPagamento: 'Executado', dataPagamento: '2026-12-21', contaNome: 'Conta Principal', formaPagamento: 'PIX' }
+            ]
+        }
+    });
+    assert.equal(res3.conflitos, 1);
+    assert.equal(res3.erros, 1);
+    assert.equal(res3.criados, 1);
+    assert.equal(mockState.monitorPayments.find(p => p.data === '2026-12-16').pagamento, 115.31);
+    const calculado = res3.resultados[2].lancamento;
+    assert.equal(calculado.valorHoras, 120); // 480min x R$ 15/h
+    assert.equal(calculado.valorHora, 15);
+    assert.equal(calculado.statusPagamento, 'Executado');
+    assert.match(calculado.observacoes, /Conta: Conta Principal/);
+
+    // 4. Leitura por período/monitor/status com totais
+    const lista = await MuseService.listFolhaPonto({
+        inicio: '2026-12-16', fim: '2026-12-19', monitorNome: 'samuel'
+    });
+    assert.equal(lista.totalRegistros, 3);
+    assert.equal(lista.totalMinutos, 479 + 602 + 480);
+    assert.equal(lista.totalPendente, 280.24);
+    assert.equal(lista.totalPago, 120);
+    const pendentes = await MuseService.listFolhaPonto({
+        inicio: '2026-12-16', fim: '2026-12-19', status: 'Pendente'
+    });
+    assert.equal(pendentes.totalRegistros, 2);
+
+    // 5. Validações de lote
+    await assert.rejects(
+        () => MuseService.createFolhaPontoFromMuse({ payload: {} }),
+        err => err.status === 400
+    );
+    await assert.rejects(
+        () => MuseService.createFolhaPontoFromMuse({ payload: { itens: [] } }),
+        err => err.status === 400
+    );
+    const semHoras = await MuseService.createFolhaPontoFromMuse({
+        payload: { monitorNome: 'X', itens: [{ data: '2026-12-20', valorHoras: 100 }] }
+    });
+    assert.equal(semHoras.erros, 1);
+    assert.equal(semHoras.criados, 0);
+});
+
+
+test('MuseService folha de ponto: comprovante consolidado anexado a todos os dias', async () => {
+    resetMocks();
+    const res = await MuseService.createFolhaPontoFromMuse({
+        payload: {
+            monitorNome: 'Samuel Souza De Araujo',
+            statusPagamento: 'Executado',
+            dataPagamento: '2026-12-21',
+            contaNome: 'Conta Principal',
+            formaPagamento: 'PIX',
+            codigoAutenticacao: 'E2ECONSOLIDADO1',
+            comprovanteBase64: VALID_PNG_BASE64,
+            itens: [
+                { data: '2026-12-16', horasTrabalhadas: '7h59', valorHoras: 115.31 },
+                { data: '2026-12-17', horasTrabalhadas: '10h02', valorHoras: 144.93, adicional: 20 }
+            ]
+        }
+    });
+    assert.equal(res.criados, 2);
+    assert.equal(res.totalLancado, 280.24);
+    assert.equal(mockState.uploadCalls.length, 1); // upload único do Pix consolidado
+    assert.equal(mockState.monitorPayments.length, 2);
+    for (const p of mockState.monitorPayments) {
+        assert.ok(p.receiptUrl);
+        assert.equal(p.receiptAuthCode, 'E2ECONSOLIDADO1');
+        assert.equal(p.statusPagamento, 'Executado');
+        assert.equal(p.dataPagamento, '2026-12-21');
+    }
+    assert.ok(res.resultados.every(r => r.lancamento.temComprovante));
+
+    // Reenvio do mesmo lote consolidado: idempotente, sem novo upload nem duplicidade pelo código
+    const res2 = await MuseService.createFolhaPontoFromMuse({
+        payload: {
+            monitorNome: 'Samuel Souza De Araujo',
+            statusPagamento: 'Executado',
+            dataPagamento: '2026-12-21',
+            codigoAutenticacao: 'E2ECONSOLIDADO1',
+            comprovanteBase64: VALID_PNG_BASE64,
+            itens: [
+                { data: '2026-12-16', horasTrabalhadas: '7h59', valorHoras: 115.31 },
+                { data: '2026-12-17', horasTrabalhadas: '10h02', valorHoras: 144.93, adicional: 20 }
+            ]
+        }
+    });
+    assert.equal(res2.jaExistiam, 2);
+    assert.equal(mockState.monitorPayments.length, 2);
+    assert.equal(mockState.uploadCalls.length, 1);
 });

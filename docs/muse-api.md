@@ -1,6 +1,6 @@
 # API Privada do Muse — Sistema Operante (Aero Festas)
 
-Integração dedicada em `/api/muse/*` para permitir ao Muse consultar a **agenda**, a **disponibilidade/estoque**, o **resumo financeiro**, **lançar/editar gastos com comprovante (inclusive atribuídos a um evento)** e **lançar pagamentos de monitores**, sem expor credenciais de administrador, CPF/CNPJ, contratos ou dados bancários sensíveis.
+Integração dedicada em `/api/muse/*` para permitir ao Muse consultar a **agenda**, a **disponibilidade/estoque**, o **resumo financeiro**, **lançar/editar gastos com comprovante (inclusive atribuídos a um evento)** e **lançar pagamentos de monitores e folha de ponto de diaristas em lote**, sem expor credenciais de administrador, CPF/CNPJ, contratos ou dados bancários sensíveis.
 
 ---
 
@@ -35,7 +35,7 @@ Integração dedicada em `/api/muse/*` para permitir ao Muse consultar a **agend
   - Chaves enviadas na URL (`?api_key=`, `?token=`, `?key=`) são **recusadas (`401`)**.
 - **Métodos permitidos:**
   - `GET` (e `HEAD`) em todos os endpoints abaixo.
-  - `POST` **somente** em `/api/muse/financeiro/comprovantes/analisar`, `/api/muse/financeiro/gastos` e `/api/muse/financeiro/pagamentos-monitores`.
+  - `POST` **somente** em `/api/muse/financeiro/comprovantes/analisar`, `/api/muse/financeiro/gastos`, `/api/muse/financeiro/pagamentos-monitores` e `/api/muse/financeiro/folha-ponto`.
   - `PATCH` **somente** em `/api/muse/financeiro/gastos/:id` (edição de gasto existente).
   - Qualquer `PUT`, `DELETE`, `PATCH` em outras rotas ou `POST` em outras rotas retorna `405 Method Not Allowed`.
 - **Rate limit:**
@@ -108,6 +108,9 @@ Lista contas fixas indicando quais estão ativas e já pagas no mês (`mes`, `an
 
 #### `GET /api/muse/financeiro/pagamentos-monitores`
 Lista diárias/pagamentos de monitores (`inicio`, `fim`, `status`: `Executado` | `Pendente` | `todos`).
+
+#### `GET /api/muse/financeiro/folha-ponto`
+Lista a folha de ponto de diaristas lançada pela API (um `PagamentoMonitor` por dia, marcado com `descricao: "Folha de ponto diarista"`). Query params: `inicio`, `fim` (padrão: mês atual; máx `90` dias), `status` (`Executado` | `Pendente` | `todos`), `monitorId` ou `monitorNome` (busca parcial, sem acento). Resposta: `{ periodo, totalRegistros, totalMinutos, totalHoras, totalPago, totalPendente, lancamentos: [{ id, data, dataPagamento, monitorId, monitorNome, minutosTrabalhados, horasTrabalhadas, valorHora, valorHoras, adicional, total, statusPagamento, horaEntrada, horaSaida, eventoId, temComprovante, observacoes }] }`.
 
 #### `GET /api/muse/financeiro/opcoes`
 Lista categorias de gasto, contas bancárias cadastradas (sem agência/número), monitores cadastrados (somente `id`/`nome`/`status`, sem dados pessoais), formas de pagamento e detalhes válidos para auxiliar o Muse ao lançar despesas e pagamentos de monitores.
@@ -188,6 +191,30 @@ Lança um pagamento de monitor no mesmo modelo do sistema web (`PagamentoMonitor
   - `codigoAutenticacao` (opcional — E2E PIX/autenticação), `forcarDuplicado` (padrão `false`), `chaveIdempotencia` (opcional).
 - **Proteção anti-duplicidade (`409 Conflict`):** mesmo `codigoAutenticacao` já lançado (em gastos ou monitores), ou mesmo monitor + mesma `data` + mesmo total. Reenvie com `forcarDuplicado: true` apenas após confirmação.
 - **Resposta `201` (ou `200` se `jaExistia: true` via idempotência):** `{ jaExistia, comprovanteAnexado, avisoStorage, pagamento: { id, data, dataPagamento, monitorId, monitorNome, tipo, descricao, valorBase, adicional, horasExtras, horasDiaria, indicacoes, total, statusPagamento, foiMotorista, numEventos, horaEntrada, horaSaida, eventoId, temComprovante, observacoes } }`
+
+#### `POST /api/muse/financeiro/folha-ponto`
+Lança folha de ponto de diarista(s) em lote: um `PagamentoMonitor` por dia trabalhado (`tipo: "diaria"`, `descricao: "Folha de ponto diarista"`, `valorBase` = valor das horas, `adicional` separado, `horasExtras: 0`), com auditoria `CREATE` como `Muse (API)`. Escopo `finance:write`. **Sem migração de banco:** minutos trabalhados e valor-hora ficam estruturados em `observacoes` (`[folha-ponto] minutos=479; horas=7h59; valorHora=14.444444; valorHoras=115.31; adicional=0.00`) e são devolvidos parseados na leitura.
+- **Entrada (JSON):** `{ ...padrões do lote, "itens": [ { ...dia } ] }` (máx. 62 itens) ou um único dia no corpo. Campos no nível do lote valem como padrão e podem ser sobrescritos por item.
+  - Monitor: `monitorId` (cadastrado) **ou** `nome`/`monitorNome` (avulso).
+  - `data` (**obrigatória**, `YYYY-MM-DD`, dia trabalhado).
+  - Horas: `minutosTrabalhados` (inteiro) **ou** `horasTrabalhadas` (`"7h59"`, `"7:59"` ou horas decimais); se os dois vierem, precisam concordar.
+  - Valores: `valorHoras` (valor das horas do dia, como na folha) **ou** `valorHora` (cálculo automático `minutos/60 × valorHora`, arredondado em centavos); se os dois vierem, a divergência máxima é R$ 0,10. `adicional` (padrão `0`) soma ao total; `valor`/`total` opcional precisa bater com `valorHoras + adicional` (senão o item retorna erro).
+  - `statusPagamento` (`Executado` | `Pendente`, **padrão `Pendente`** — folha normalmente fecha antes de pagar), `dataPagamento` (padrão: hoje quando `Executado`; `null` quando `Pendente`).
+  - Opcionais: `eventoId`/`eventoCodigo`, `horaEntrada`/`horaSaida` (`HH:MM`), `numEventos`, `foiMotorista`, `observacoes`, `contaId`/`contaNome` e `formaPagamento` (validados e anotados em `observacoes`, como em pagamentos de monitores), `chaveIdempotencia` (por item ou do lote), `forcarDuplicado` (padrão `false`).
+  - **Comprovante consolidado do lote:** `comprovanteBase64` (+ `comprovanteMimeType`/`comprovanteNomeArquivo`) ou arquivo multipart `comprovante`, com `codigoAutenticacao` do Pix. O arquivo sobe uma única vez e o mesmo comprovante/código é anexado a todos os dias criados — o mesmo código entre itens da folha **não** é tratado como duplicidade (é o pagamento consolidado). Se o código já existir fora desta folha (gasto ou outro pagamento), a chamada retorna `409`.
+- **Resultado por item (sem tudo-ou-nada):** cada item retorna `criado`, `jaExistia`, `conflito` ou `erro`, sem derrubar os demais. Reenvio do mesmo monitor + `data` com os mesmos valores é idempotente (`jaExistia`, sem duplicar); mesmo monitor + `data` com valores diferentes vira `conflito` e **não sobrescreve** o lançamento existente (reenvie com `forcarDuplicado: true` apenas após confirmação, para um segundo lançamento no mesmo dia).
+- **Resposta `201`** (se ao menos um item foi criado; senão `200`): `{ totalItens, criados, jaExistiam, conflitos, erros, totalLancado, resultados: [{ indice, status, jaExistia, lancamento?, erro? }] }`.
+- Exemplo (diarista com adicional de evento entregue):
+  ```json
+  {
+    "monitorNome": "Samuel Souza De Araujo",
+    "statusPagamento": "Pendente",
+    "itens": [
+      { "data": "2026-12-16", "horasTrabalhadas": "7h59", "valorHoras": 115.31 },
+      { "data": "2026-12-17", "horasTrabalhadas": "10h02", "valorHoras": 144.93, "adicional": 20 }
+    ]
+  }
+  ```
 
 ---
 

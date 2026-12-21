@@ -1695,6 +1695,522 @@ async function createMonitorPaymentFromMuse({ file, payload = {} } = {}) {
     };
 }
 
+
+const FOLHA_PONTO_DESCRICAO = 'Folha de ponto diarista';
+const FOLHA_PONTO_MARKER = '[folha-ponto]';
+const MAX_FOLHA_PONTO_ITENS = 62;
+
+function formatMinutesAsHours(minutes) {
+    const m = Math.max(0, Math.round(Number(minutes) || 0));
+    return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}`;
+}
+
+function parseWorkedMinutes(payload = {}) {
+    const rawMinutes = payload.minutosTrabalhados ?? payload.minutos ?? payload.workedMinutes;
+    let minutesFromMinutes = null;
+    if (rawMinutes !== undefined && rawMinutes !== null && String(rawMinutes).trim() !== '') {
+        minutesFromMinutes = Number(String(rawMinutes).trim().replace(',', '.'));
+        if (!Number.isFinite(minutesFromMinutes)) {
+            throw httpError(400, 'Parâmetro "minutosTrabalhados" inválido. Informe os minutos trabalhados no dia.');
+        }
+        minutesFromMinutes = Math.round(minutesFromMinutes);
+    }
+
+    const rawHours = payload.horasTrabalhadas ?? payload.horas ?? payload.workedHours;
+    let minutesFromHours = null;
+    if (rawHours !== undefined && rawHours !== null && String(rawHours).trim() !== '') {
+        if (typeof rawHours === 'number') {
+            if (!Number.isFinite(rawHours)) throw httpError(400, 'Parâmetro "horasTrabalhadas" inválido.');
+            minutesFromHours = Math.round(rawHours * 60);
+        } else {
+            const txt = String(rawHours).trim().toLowerCase().replace(/\s+/g, '');
+            const hm = /^(\d{1,2})h(?:([0-5]?\d)(?:min)?)?$/.exec(txt)
+                || /^(\d{1,2}):([0-5]\d)$/.exec(txt);
+            if (hm) {
+                minutesFromHours = Number(hm[1]) * 60 + Number(hm[2] || 0);
+            } else {
+                const decimal = Number(txt.replace(',', '.'));
+                if (!Number.isFinite(decimal)) {
+                    throw httpError(400, 'Parâmetro "horasTrabalhadas" inválido. Use minutosTrabalhados, horas decimais ou formato "7h59"/"7:59".');
+                }
+                minutesFromHours = Math.round(decimal * 60);
+            }
+        }
+    }
+
+    if (minutesFromMinutes !== null && minutesFromHours !== null
+        && Math.abs(minutesFromMinutes - minutesFromHours) > 1) {
+        throw httpError(400, 'minutosTrabalhados e horasTrabalhadas divergem. Informe apenas um deles ou corrija os valores.');
+    }
+    const minutes = minutesFromMinutes ?? minutesFromHours;
+    if (minutes === null) {
+        throw httpError(400, 'Informe as horas do dia: "minutosTrabalhados" ou "horasTrabalhadas" (ex.: "7h59").');
+    }
+    if (!Number.isInteger(minutes) || minutes <= 0 || minutes > 24 * 60) {
+        throw httpError(400, 'Horas trabalhadas inválidas (mais de zero e no máximo 24h por dia).');
+    }
+    return minutes;
+}
+
+function parseFolhaPontoMeta(observacoes) {
+    const txt = String(observacoes || '');
+    const grab = (key) => {
+        const m = new RegExp(`${key}=([^;\\s]+)`).exec(txt);
+        return m ? m[1] : null;
+    };
+    const minutosRaw = grab('minutos');
+    const valorHoraRaw = grab('valorHora');
+    return {
+        minutosTrabalhados: minutosRaw !== null && Number.isFinite(Number(minutosRaw)) ? Number(minutosRaw) : null,
+        valorHora: valorHoraRaw !== null && Number.isFinite(Number(valorHoraRaw)) ? Number(valorHoraRaw) : null
+    };
+}
+
+function isFolhaPontoPayment(p) {
+    return Boolean(p) && (
+        String(p.descricao || '').trim() === FOLHA_PONTO_DESCRICAO
+        || String(p.observacoes || '').includes(FOLHA_PONTO_MARKER)
+    );
+}
+
+function formatMuseFolhaPontoItem(p) {
+    const meta = parseFolhaPontoMeta(p.observacoes);
+    return {
+        id: p.id,
+        data: p.data,
+        dataPagamento: p.dataPagamento || null,
+        monitorId: p.monitorId || null,
+        monitorNome: p.nome,
+        minutosTrabalhados: meta.minutosTrabalhados,
+        horasTrabalhadas: meta.minutosTrabalhados !== null ? formatMinutesAsHours(meta.minutosTrabalhados) : null,
+        valorHora: meta.valorHora,
+        valorHoras: round2(p.valorBase),
+        adicional: round2(p.adicional),
+        total: round2(p.pagamento),
+        statusPagamento: p.statusPagamento,
+        horaEntrada: p.horaEntrada || null,
+        horaSaida: p.horaSaida || null,
+        eventoId: p.eventoId || null,
+        temComprovante: Boolean(p.receiptUrl),
+        observacoes: p.observacoes || null
+    };
+}
+
+async function resolveMonitorRef(payload = {}) {
+    const rawMonitorId = (payload.monitorId ?? '').toString().trim();
+    let monitorIdFinal = null;
+    let nomeFinal = (payload.nome ?? payload.monitorNome ?? payload.monitor ?? '').toString().trim().slice(0, 160);
+    if (rawMonitorId) {
+        if (!prisma.monitor) throw httpError(400, 'Cadastro de monitores indisponível para validar "monitorId".');
+        const monitor = await prisma.monitor.findUnique({
+            where: { id: rawMonitorId },
+            select: { id: true, nome: true }
+        });
+        if (!monitor) throw httpError(400, 'Monitor informado (monitorId) não encontrado.');
+        monitorIdFinal = monitor.id;
+        nomeFinal = monitor.nome;
+    }
+    if (!nomeFinal) {
+        throw httpError(400, 'Informe o monitor: "nome"/"monitorNome" (avulso) ou "monitorId" (cadastrado, veja financeiro/opcoes).');
+    }
+    return { monitorId: monitorIdFinal, nome: nomeFinal };
+}
+
+async function resolveContaPagamento(payload = {}) {
+    const rawContaId = (payload.contaId ?? payload.accountId ?? '').toString().trim();
+    const rawContaNome = (payload.contaNome ?? '').toString().trim();
+    let contaNomeFinal = null;
+    if (rawContaId || rawContaNome) {
+        const accounts = await prisma.bankAccount.findMany({ orderBy: { name: 'asc' } });
+        let acc = null;
+        if (rawContaId) {
+            acc = accounts.find(a => a.id === rawContaId);
+            if (!acc) throw httpError(400, 'Conta bancária informada (contaId) não encontrada.');
+        } else {
+            const normAcc = normalizeStr(rawContaNome);
+            acc = accounts.find(a => normalizeStr(a.name) === normAcc)
+                || accounts.find(a => normalizeStr(a.name).includes(normAcc));
+            if (!acc) throw httpError(400, 'Conta bancária informada (contaNome) não encontrada.');
+        }
+        contaNomeFinal = acc.name;
+    }
+    const formaPagamentoFinal = (payload.formaPagamento ?? payload.paymentMethod ?? '').toString().trim().slice(0, 60) || null;
+    return { contaNome: contaNomeFinal, formaPagamento: formaPagamentoFinal };
+}
+
+function folhaPontoDeterministicId({ monitorId, nome, data }) {
+    const identity = monitorId ? `id:${monitorId}` : `nome:${normalizeStr(nome)}`;
+    return 'muse_folha_' + crypto.createHash('sha256')
+        .update(`folha-ponto|${identity}|${data}`)
+        .digest('hex').slice(0, 24);
+}
+
+async function createFolhaPontoItem(itemPayload, defaults, index, receiptContext = null) {
+    const payload = { ...defaults, ...itemPayload };
+    const { monitorId: monitorIdFinal, nome: nomeFinal } = await resolveMonitorRef(payload);
+    const evento = await resolveEventoRef(payload);
+    const eventoIdFinal = evento ? String(evento.id) : null;
+
+    const rawData = payload.data ?? payload.date ?? payload.dia;
+    if (rawData === undefined || rawData === null || String(rawData).trim() === '') {
+        throw httpError(400, 'Informe a "data" do dia trabalhado (YYYY-MM-DD).');
+    }
+    const dataFinal = String(rawData).trim();
+    if (!isIsoDate(dataFinal)) throw httpError(400, 'Parâmetro "data" inválido. Use o formato YYYY-MM-DD.');
+
+    const minutosTrabalhados = parseWorkedMinutes(payload);
+
+    const rawValorHora = payload.valorHora ?? payload.valorPorHora ?? payload.hourlyRate;
+    let valorHora = null;
+    if (rawValorHora !== undefined && rawValorHora !== null && String(rawValorHora).trim() !== '') {
+        valorHora = Number(String(rawValorHora).trim().replace(',', '.'));
+        if (!Number.isFinite(valorHora) || valorHora <= 0 || valorHora > 100000) {
+            throw httpError(400, 'Parâmetro "valorHora" inválido (maior que zero).');
+        }
+    }
+    let valorHoras = parseMoneyValue(payload.valorHoras ?? payload.valorDasHoras ?? payload.valorBase, 'valorHoras');
+    if (valorHoras === null && valorHora === null) {
+        throw httpError(400, 'Informe "valorHoras" (valor das horas do dia) ou "valorHora" para cálculo automático.');
+    }
+    if (valorHoras === null) {
+        valorHoras = round2((minutosTrabalhados / 60) * valorHora);
+    } else if (valorHora !== null) {
+        const calculado = round2((minutosTrabalhados / 60) * valorHora);
+        if (Math.abs(calculado - valorHoras) > 0.10) {
+            throw httpError(400, `valorHoras informado (R$ ${valorHoras}) diverge do cálculo ${formatMinutesAsHours(minutosTrabalhados)} x R$ ${valorHora}/h = R$ ${calculado}. Corrija um dos lados.`);
+        }
+    }
+    if (valorHoras < 0 || valorHoras > 1000000) {
+        throw httpError(400, 'Parâmetro "valorHoras" inválido (de 0 a 1.000.000).');
+    }
+
+    const adicional = parseMoneyValue(payload.adicional, 'adicional') ?? 0;
+    if (adicional < 0 || adicional > 1000000) {
+        throw httpError(400, 'Parâmetro "adicional" inválido (de 0 a 1.000.000).');
+    }
+    const totalFinal = round2(valorHoras + adicional);
+    const totalInformado = parseMoneyValue(payload.valor ?? payload.total ?? payload.pagamento ?? payload.amount, 'valor');
+    if (totalInformado !== null && Math.abs(totalInformado - totalFinal) > 0.01) {
+        throw httpError(400, `Total informado (R$ ${totalInformado}) não bate com valorHoras + adicional = R$ ${totalFinal}. Corrija um dos lados.`);
+    }
+    if (!Number.isFinite(totalFinal) || totalFinal <= 0 || totalFinal > 1000000) {
+        throw httpError(400, 'Informe um valor válido para o dia (maior que zero e até 1.000.000).');
+    }
+
+    const rawStatus = (payload.statusPagamento ?? payload.status ?? 'Pendente').toString().trim();
+    const statusFinal = ['Executado', 'Pendente'].find(s => normalizeStr(s) === normalizeStr(rawStatus));
+    if (!statusFinal) {
+        throw httpError(400, 'Parâmetro "statusPagamento" inválido (use Executado ou Pendente).');
+    }
+    const rawDataPagamento = payload.dataPagamento ?? payload.paymentDate;
+    let dataPagamentoFinal = null;
+    if (rawDataPagamento !== undefined && rawDataPagamento !== null && String(rawDataPagamento).trim() !== '') {
+        dataPagamentoFinal = String(rawDataPagamento).trim();
+        if (!isIsoDate(dataPagamentoFinal)) throw httpError(400, 'Parâmetro "dataPagamento" inválido. Use o formato YYYY-MM-DD.');
+    } else if (statusFinal === 'Executado') {
+        dataPagamentoFinal = getTodaySaoPaulo();
+    }
+
+    const parseHora = (raw, label) => {
+        if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+        const h = String(raw).trim();
+        if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(h)) throw httpError(400, `Parâmetro "${label}" inválido. Use HH:MM.`);
+        return h;
+    };
+    const horaEntrada = parseHora(payload.horaEntrada, 'horaEntrada');
+    const horaSaida = parseHora(payload.horaSaida, 'horaSaida');
+
+    let numEventos = null;
+    if (payload.numEventos !== undefined && payload.numEventos !== null && String(payload.numEventos).trim() !== '') {
+        numEventos = Number(payload.numEventos);
+        if (!Number.isFinite(numEventos) || numEventos < 0 || numEventos > 100) {
+            throw httpError(400, 'Parâmetro "numEventos" inválido.');
+        }
+    }
+
+    const { contaNome: contaNomeFinal, formaPagamento: formaPagamentoFinal } = await resolveContaPagamento(payload);
+    const forcarDuplicado = parseBooleanFlag(payload.forcarDuplicado, false);
+
+    const metaObs = [
+        `${FOLHA_PONTO_MARKER} minutos=${minutosTrabalhados}; horas=${formatMinutesAsHours(minutosTrabalhados)};`,
+        valorHora !== null ? `valorHora=${Number(valorHora.toFixed(6))};` : null,
+        `valorHoras=${valorHoras.toFixed(2)}; adicional=${adicional.toFixed(2)}`
+    ].filter(Boolean).join(' ');
+    const anotacaoPagamento = [
+        contaNomeFinal ? `Conta: ${contaNomeFinal}` : null,
+        formaPagamentoFinal ? `Forma: ${formaPagamentoFinal}` : null,
+        'Lançado via Muse'
+    ].filter(Boolean).join(' · ');
+    const userObs = (payload.observacoes ?? payload.observacao ?? payload.notes ?? '').toString().trim().slice(0, 800) || null;
+    const observacoesFinal = [anotacaoPagamento, metaObs, userObs].filter(Boolean).join(' — ').slice(0, 1200);
+
+    const rawIdemKey = itemPayload.chaveIdempotencia ?? itemPayload.idempotencyKey
+        ?? (defaults.chaveIdempotencia ? `${defaults.chaveIdempotencia}:${index}:${dataFinal}` : null);
+    const chaveIdempotencia = rawIdemKey !== undefined && rawIdemKey !== null
+        ? String(rawIdemKey).trim().slice(0, 160)
+        : '';
+
+    let finalId;
+    if (forcarDuplicado) {
+        finalId = `muse_folha_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    } else if (chaveIdempotencia) {
+        finalId = 'muse_folha_' + crypto.createHash('sha256')
+            .update(`folha-ponto-idem|${chaveIdempotencia}`)
+            .digest('hex').slice(0, 24);
+    } else {
+        finalId = folhaPontoDeterministicId({ monitorId: monitorIdFinal, nome: nomeFinal, data: dataFinal });
+    }
+
+    if (!forcarDuplicado) {
+        const existingById = await prisma.pagamentoMonitor.findUnique({ where: { id: finalId } });
+        const sameDay = existingById ? [] : await prisma.pagamentoMonitor.findMany({
+            where: { data: dataFinal },
+            take: 50
+        });
+        const existing = existingById || sameDay.find(p => isFolhaPontoPayment(p) && (
+            (monitorIdFinal && p.monitorId === monitorIdFinal)
+            || normalizeStr(p.nome) === normalizeStr(nomeFinal)
+        ));
+        if (existing) {
+            const existingMeta = parseFolhaPontoMeta(existing.observacoes);
+            const sameValues = Math.abs(round2(existing.pagamento) - totalFinal) <= 0.01
+                && (existingMeta.minutosTrabalhados === null || existingMeta.minutosTrabalhados === minutosTrabalhados)
+                && Math.abs(round2(existing.adicional) - adicional) <= 0.01;
+            if (sameValues) {
+                return { status: 'jaExistia', jaExistia: true, lancamento: formatMuseFolhaPontoItem(existing) };
+            }
+            return {
+                status: 'conflito',
+                jaExistia: true,
+                erro: `Já existe folha de ponto de ${nomeFinal} em ${dataFinal} com valores diferentes (existente R$ ${round2(existing.pagamento)}; novo R$ ${totalFinal}). Não sobrescrevi; confira e, se for outro lançamento mesmo, reenvie com forcarDuplicado.`,
+                lancamento: formatMuseFolhaPontoItem(existing)
+            };
+        }
+    }
+
+    // Comprovante consolidado do lote (ex.: um Pix pagando vários dias):
+    // upload único, mesmo receiptUrl/código em todos os itens criados.
+    // O mesmo código entre itens da folha NÃO é duplicidade.
+    let receiptUrl = null;
+    let receiptAuthCode = String(payload.codigoAutenticacao ?? payload.receiptAuthCode ?? '').trim().slice(0, 120) || null;
+    if (receiptContext) {
+        const receipt = await receiptContext.ensureUploaded();
+        receiptUrl = receipt?.url || null;
+        receiptAuthCode = receiptAuthCode || receiptContext.authCode || null;
+    }
+
+    const created = await prisma.pagamentoMonitor.create({
+        data: {
+            id: finalId,
+            data: dataFinal,
+            dataPagamento: dataPagamentoFinal,
+            eventoId: eventoIdFinal,
+            monitorId: monitorIdFinal,
+            nome: nomeFinal,
+            valorBase: valorHoras,
+            adicional,
+            horasExtras: 0,
+            horasDiaria: round2(minutosTrabalhados / 60),
+            pagamento: totalFinal,
+            statusPagamento: statusFinal,
+            horaEntrada,
+            horaSaida,
+            foiMotorista: parseBooleanFlag(payload.foiMotorista ?? payload.motorista, false),
+            numEventos,
+            observacoes: observacoesFinal,
+            tipo: 'diaria',
+            descricao: FOLHA_PONTO_DESCRICAO,
+            indicacoes: 0,
+            receiptUrl,
+            receiptAuthCode
+        }
+    });
+
+    try {
+        Promise.resolve(logAudit({
+            entityType: 'PagamentoMonitor',
+            entityId: created.id,
+            action: 'CREATE',
+            user: { id: 'muse-api', name: 'Muse (API)', email: 'muse@api.local' },
+            snapshot: {
+                id: created.id,
+                data: created.data,
+                dataPagamento: created.dataPagamento,
+                nome: created.nome,
+                monitorId: created.monitorId,
+                eventoId: created.eventoId,
+                pagamento: created.pagamento,
+                statusPagamento: created.statusPagamento,
+                tipo: created.tipo,
+                descricao: created.descricao,
+                minutosTrabalhados,
+                valorHora,
+                valorHoras,
+                adicional,
+                hasReceipt: Boolean(receiptUrl),
+                source: 'muse-api-folha-ponto'
+            }
+        })).catch(err => console.error('[muse][audit] erro silencioso:', err));
+    } catch (err) {
+        console.error('[muse][audit] falha síncrona:', err);
+    }
+
+    return { status: 'criado', jaExistia: false, lancamento: formatMuseFolhaPontoItem(created) };
+}
+
+/**
+ * Lança folha de ponto de diarista(s) em lote (um PagamentoMonitor por dia,
+ * tipo "diaria", descricao "Folha de ponto diarista"). Sem migração: minutos
+ * e valor-hora ficam estruturados em observacoes ([folha-ponto] ...).
+ * Resultado por item (criado/jaExistia/conflito/erro): um item inválido ou
+ * conflitante não derruba os demais. Reenvio do mesmo monitor+data com os
+ * mesmos valores é idempotente; com valores diferentes vira conflito, sem
+ * sobrescrever. Campos no nível do lote (monitor, status, conta, valorHora...)
+ * valem como padrão e podem ser sobrescritos por item.
+ */
+async function createFolhaPontoFromMuse({ file, payload = {} } = {}) {
+    const rawItens = payload.itens ?? payload.lancamentos ?? payload.folha ?? payload.items;
+    let itens;
+    if (Array.isArray(rawItens)) {
+        itens = rawItens;
+    } else if (payload.data || payload.dia || payload.date) {
+        itens = [payload];
+    } else {
+        throw httpError(400, 'Informe "itens" (lista de dias da folha de ponto) ou um único dia com "data".');
+    }
+    if (itens.length === 0) throw httpError(400, 'A lista "itens" da folha de ponto está vazia.');
+    if (itens.length > MAX_FOLHA_PONTO_ITENS) {
+        throw httpError(400, `Lote muito grande (máximo de ${MAX_FOLHA_PONTO_ITENS} dias por chamada).`);
+    }
+
+    const defaults = { ...payload };
+    delete defaults.itens;
+    delete defaults.lancamentos;
+    delete defaults.folha;
+    delete defaults.items;
+    delete defaults.comprovanteBase64;
+    delete defaults.comprovanteMimeType;
+    delete defaults.comprovanteNomeArquivo;
+
+    // Comprovante consolidado opcional do lote (multipart ou base64):
+    // sobe uma única vez, só se algum item for realmente criado, e o mesmo
+    // arquivo/código é anexado a todos os dias pagos por esse Pix.
+    const validatedFile = normalizeUploadedReceiptFile(file, payload);
+    const batchAuthCode = String(payload.codigoAutenticacao ?? payload.receiptAuthCode ?? '').trim().slice(0, 120) || null;
+    if (batchAuthCode) {
+        const [exactTx, exactMon] = await Promise.all([
+            prisma.transaction.findFirst({
+                where: { receiptAuthCode: batchAuthCode },
+                select: { id: true }
+            }),
+            prisma.pagamentoMonitor.findFirst({
+                where: { receiptAuthCode: batchAuthCode },
+                select: { id: true, nome: true, descricao: true, observacoes: true }
+            })
+        ]);
+        const folhaDoMesmoMonitor = exactMon && isFolhaPontoPayment(exactMon)
+            && normalizeStr(exactMon.nome) === normalizeStr(defaults.nome ?? defaults.monitorNome ?? defaults.monitor ?? exactMon.nome);
+        if (exactTx || (exactMon && !folhaDoMesmoMonitor)) {
+            throw httpError(409, 'Este código de autenticação já foi lançado fora desta folha de ponto. Confira para não duplicar o pagamento.');
+        }
+    }
+    let uploadPromise = null;
+    const receiptContext = (validatedFile || batchAuthCode) ? {
+        authCode: batchAuthCode,
+        ensureUploaded: async () => {
+            if (!validatedFile) return null;
+            if (!uploadPromise) {
+                uploadPromise = uploadReceipt({
+                    file: validatedFile,
+                    user: { name: 'Muse (API)', email: 'muse@api.local' }
+                });
+            }
+            return uploadPromise;
+        }
+    } : null;
+
+    const resultados = [];
+    for (let i = 0; i < itens.length; i++) {
+        const item = itens[i];
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+            resultados.push({ indice: i, status: 'erro', erro: 'Item inválido: esperado objeto com data e horas.' });
+            continue;
+        }
+        try {
+            const r = await createFolhaPontoItem(item, defaults, i, receiptContext);
+            resultados.push({ indice: i, ...r });
+        } catch (err) {
+            resultados.push({
+                indice: i,
+                status: 'erro',
+                erro: err?.message || 'Erro ao lançar item da folha de ponto.',
+                ...(err?.status ? { httpStatus: err.status } : {})
+            });
+        }
+    }
+
+    const criados = resultados.filter(r => r.status === 'criado');
+    const existentes = resultados.filter(r => r.status === 'jaExistia');
+    const conflitos = resultados.filter(r => r.status === 'conflito');
+    const erros = resultados.filter(r => r.status === 'erro');
+    const totalLancado = round2(criados.reduce((acc, r) => acc + (r.lancamento?.total || 0), 0));
+
+    return {
+        totalItens: itens.length,
+        criados: criados.length,
+        jaExistiam: existentes.length,
+        conflitos: conflitos.length,
+        erros: erros.length,
+        totalLancado,
+        resultados
+    };
+}
+
+/**
+ * Lista a folha de ponto (PagamentoMonitor marcados como folha) no período,
+ * com filtro opcional por monitor (id ou nome) e status.
+ */
+async function listFolhaPonto({ inicio, fim, status, monitorId, monitorNome } = {}) {
+    const range = resolveDateRange(inicio, fim, { defaultToCurrentMonth: true });
+
+    let statusFilter;
+    if (status && String(status).trim() && String(status).trim().toLowerCase() !== 'todos') {
+        const s = String(status).trim();
+        const found = ['Executado', 'Pendente'].find(v => normalizeStr(v) === normalizeStr(s));
+        if (!found) throw httpError(400, 'Parâmetro "status" inválido (use Executado, Pendente ou todos).');
+        statusFilter = found;
+    }
+
+    const rows = await prisma.pagamentoMonitor.findMany({
+        where: {
+            data: { gte: range.inicio, lte: range.fim },
+            ...(statusFilter ? { statusPagamento: statusFilter } : {})
+        },
+        orderBy: [{ data: 'asc' }, { nome: 'asc' }]
+    });
+
+    const normNome = monitorNome ? normalizeStr(monitorNome) : null;
+    const folha = rows
+        .filter(isFolhaPontoPayment)
+        .filter(p => !monitorId || p.monitorId === String(monitorId))
+        .filter(p => !normNome || normalizeStr(p.nome).includes(normNome))
+        .map(formatMuseFolhaPontoItem);
+
+    const pagos = folha.filter(p => p.statusPagamento === 'Executado').reduce((acc, p) => acc + p.total, 0);
+    const pendentes = folha.filter(p => p.statusPagamento !== 'Executado').reduce((acc, p) => acc + p.total, 0);
+    const minutos = folha.reduce((acc, p) => acc + (p.minutosTrabalhados || 0), 0);
+
+    return {
+        periodo: { inicio: range.inicio, fim: range.fim },
+        totalRegistros: folha.length,
+        totalMinutos: minutos,
+        totalHoras: formatMinutesAsHours(minutos),
+        totalPago: round2(pagos),
+        totalPendente: round2(pendentes),
+        lancamentos: folha
+    };
+}
+
 /**
  * Lê e extrai dados de um comprovante com IA (dry-run, sem gravar no banco nem fazer upload).
  */
@@ -2180,5 +2696,7 @@ module.exports = {
     analyzeReceiptForMuse,
     createExpenseFromMuse,
     updateExpenseFromMuse,
-    createMonitorPaymentFromMuse
+    createMonitorPaymentFromMuse,
+    createFolhaPontoFromMuse,
+    listFolhaPonto
 };
