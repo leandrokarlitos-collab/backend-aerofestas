@@ -16,6 +16,7 @@ const mockState = {
     events: [],
     toys: [],
     transactions: [],
+    monitors: [],
     monitorPayments: [],
     fixedExpenses: [],
     employees: [],
@@ -87,12 +88,21 @@ const mockPrisma = {
             return tx;
         }
     },
+    monitor: {
+        findMany: async () => mockState.monitors,
+        findUnique: async ({ where } = {}) => mockState.monitors.find(m => m.id === where?.id) || null
+    },
     pagamentoMonitor: {
-        findMany: async ({ where } = {}) => {
+        findMany: async ({ where, take } = {}) => {
             let list = mockState.monitorPayments.slice();
             if (where?.data?.gte) list = list.filter(p => p.data >= where.data.gte);
             if (where?.data?.lte) list = list.filter(p => p.data <= where.data.lte);
+            if (typeof where?.data === 'string') list = list.filter(p => p.data === where.data);
             if (where?.statusPagamento) list = list.filter(p => p.statusPagamento === where.statusPagamento);
+            if (where?.pagamento?.gte !== undefined) list = list.filter(p => p.pagamento >= where.pagamento.gte);
+            if (where?.pagamento?.lte !== undefined) list = list.filter(p => p.pagamento <= where.pagamento.lte);
+            if (where?.id?.not) list = list.filter(p => p.id !== where.id.not);
+            if (take) list = list.slice(0, take);
             return list;
         },
         findFirst: async ({ where } = {}) => {
@@ -100,6 +110,12 @@ const mockPrisma = {
                 return mockState.monitorPayments.find(p => p.receiptAuthCode === where.receiptAuthCode) || null;
             }
             return null;
+        },
+        findUnique: async ({ where } = {}) => mockState.monitorPayments.find(p => p.id === where?.id) || null,
+        create: async ({ data }) => {
+            const created = { ...data };
+            mockState.monitorPayments.push(created);
+            return created;
         }
     },
     fixedExpense: {
@@ -191,6 +207,11 @@ function resetMocks() {
     mockState.events = [];
     mockState.toys = [];
     mockState.transactions = [];
+    mockState.monitors = [
+        { id: 'mon-1', nome: 'Lucas', status: 'ativo', cpf: '111.222.333-44', telefone: '(62) 90000-0000' },
+        { id: 'mon-2', nome: 'Ana Paula', status: 'reserva' },
+        { id: 'mon-3', nome: 'Desqualificado', status: 'desqualificado' }
+    ];
     mockState.monitorPayments = [];
     mockState.fixedExpenses = [];
     mockState.employees = [];
@@ -318,6 +339,14 @@ test('middleware/museAuth: fail-closed, autenticação, escopos e restrição de
             nextCalled = false;
             restrictMuseMethods({ method: 'POST', path: '/financeiro/gastos' }, makeRes(), () => { nextCalled = true; });
             assert.equal(nextCalled, true);
+
+            nextCalled = false;
+            restrictMuseMethods({ method: 'POST', path: '/financeiro/pagamentos-monitores' }, makeRes(), () => { nextCalled = true; });
+            assert.equal(nextCalled, true);
+
+            const resDeleteMonitor = makeRes();
+            restrictMuseMethods({ method: 'DELETE', path: '/financeiro/pagamentos-monitores' }, resDeleteMonitor, () => {});
+            assert.equal(resDeleteMonitor.statusCode, 405);
 
             const resPostAgenda = makeRes();
             restrictMuseMethods({ method: 'POST', path: '/agenda' }, resPostAgenda, () => {});
@@ -531,6 +560,10 @@ test('MuseService leitura financeira: resumo multi-dia, lançamentos, contas fix
     assert.equal(opts.contas[0].nome, 'Conta Principal');
     assert.equal(JSON.stringify(opts).includes('99999-1'), false);
     assert.equal(JSON.stringify(opts).includes('agency'), false);
+    // Monitores: só id/nome/status, sem desqualificados e sem dados pessoais
+    assert.deepEqual(opts.monitores.map(m => m.nome), ['Lucas', 'Ana Paula']);
+    assert.equal(JSON.stringify(opts).includes('111.222.333-44'), false);
+    assert.equal(JSON.stringify(opts).includes('90000-0000'), false);
 });
 
 test('MuseService.createExpenseFromMuse: comprovante + IA, manual, anti-duplicidade 409, idempotência e validações', async () => {
@@ -708,4 +741,171 @@ test('MuseService.updateExpenseFromMuse: edita descrição, validações, 404, r
         payload: { valor: 50, forcarDuplicado: true }
     });
     assert.equal(resForced.lancamento.valor, 50);
+});
+
+test('MuseService.createMonitorPaymentFromMuse: diária com componentes, evento por código, duplicidade e validações', async () => {
+    resetMocks();
+    mockState.events = [
+        { id: 98765, code: 1215, date: '2026-12-24', eventType: 'event', status: 'cadastro_completo', items: [], assignments: [] }
+    ];
+
+    // 1. Diária de monitor cadastrado vinculada ao evento pelo código #1215,
+    //    total = 150 base + 20 adicional + 30 extras + 1 indicação (R$ 20) = 220
+    const res = await MuseService.createMonitorPaymentFromMuse({
+        payload: {
+            monitorId: 'mon-1',
+            eventoCodigo: '#1215',
+            valorBase: 150,
+            adicional: 20,
+            horasExtras: 30,
+            indicacoes: 1,
+            foiMotorista: true,
+            numEventos: 1,
+            horaEntrada: '15:00',
+            horaSaida: '21:00',
+            contaNome: 'Conta Principal',
+            formaPagamento: 'PIX',
+            codigoAutenticacao: 'E2EMONITOR1',
+            comprovanteBase64: VALID_PNG_BASE64
+        }
+    });
+    assert.equal(res.jaExistia, false);
+    assert.equal(res.comprovanteAnexado, true);
+    assert.equal(res.pagamento.monitorNome, 'Lucas');
+    assert.equal(res.pagamento.monitorId, 'mon-1');
+    assert.equal(res.pagamento.eventoId, '98765');
+    assert.equal(res.pagamento.data, '2026-12-24'); // herdou a data do evento
+    assert.equal(res.pagamento.total, 220);
+    assert.equal(res.pagamento.statusPagamento, 'Executado');
+    assert.ok(res.pagamento.dataPagamento);
+    assert.match(res.pagamento.observacoes, /Conta: Conta Principal/);
+    assert.match(res.pagamento.observacoes, /Forma: PIX/);
+    assert.equal(mockState.auditLogs.length, 1);
+    assert.equal(mockState.auditLogs[0].entityType, 'PagamentoMonitor');
+    assert.equal(mockState.auditLogs[0].action, 'CREATE');
+
+    // 2. Mesmo código de autenticação -> 409 exato, sem novo upload
+    const uploadsBefore = mockState.uploadCalls.length;
+    await assert.rejects(
+        () => MuseService.createMonitorPaymentFromMuse({
+            payload: { nome: 'Lucas', valor: 220, data: '2026-12-24', codigoAutenticacao: 'E2EMONITOR1', comprovanteBase64: VALID_PNG_BASE64 }
+        }),
+        err => err.status === 409 && err.duplicado?.nivel === 'exato' && err.duplicado?.destino === 'monitor'
+    );
+    assert.equal(mockState.uploadCalls.length, uploadsBefore);
+
+    // 3. Mesmo monitor + data + total (sem código) -> 409 possível; forcarDuplicado libera
+    await assert.rejects(
+        () => MuseService.createMonitorPaymentFromMuse({
+            payload: { nome: 'lucas', valor: 220, data: '2026-12-24' }
+        }),
+        err => err.status === 409 && err.duplicado?.nivel === 'possivel'
+    );
+    const resForced = await MuseService.createMonitorPaymentFromMuse({
+        payload: { nome: 'Lucas', valor: 220, data: '2026-12-24', tipo: 'diverso', descricao: 'Bônus combinado', forcarDuplicado: true }
+    });
+    assert.equal(resForced.pagamento.tipo, 'diverso');
+    assert.equal(resForced.pagamento.valorBase, 220);
+
+    // 4. Pagamento avulso pendente só com valor total
+    const resAvulso = await MuseService.createMonitorPaymentFromMuse({
+        payload: { nome: 'Monitor Avulso', valor: '180,00', data: '2026-12-20', statusPagamento: 'Pendente' }
+    });
+    assert.equal(resAvulso.pagamento.monitorId, null);
+    assert.equal(resAvulso.pagamento.total, 180);
+    assert.equal(resAvulso.pagamento.dataPagamento, null);
+
+    // 5. Idempotência
+    const resIdem1 = await MuseService.createMonitorPaymentFromMuse({
+        payload: { nome: 'Ana Paula', valor: 100, data: '2026-12-21', chaveIdempotencia: 'mon-idem-1' }
+    });
+    const countBefore = mockState.monitorPayments.length;
+    const resIdem2 = await MuseService.createMonitorPaymentFromMuse({
+        payload: { nome: 'Ana Paula', valor: 100, data: '2026-12-21', chaveIdempotencia: 'mon-idem-1' }
+    });
+    assert.equal(resIdem1.jaExistia, false);
+    assert.equal(resIdem2.jaExistia, true);
+    assert.equal(mockState.monitorPayments.length, countBefore);
+
+    // 6. Validações 400
+    await assert.rejects(
+        () => MuseService.createMonitorPaymentFromMuse({ payload: { valor: 100 } }),
+        err => err.status === 400
+    );
+    await assert.rejects(
+        () => MuseService.createMonitorPaymentFromMuse({ payload: { nome: 'Lucas' } }),
+        err => err.status === 400
+    );
+    await assert.rejects(
+        () => MuseService.createMonitorPaymentFromMuse({ payload: { monitorId: 'mon-x', valor: 100 } }),
+        err => err.status === 400
+    );
+    await assert.rejects(
+        () => MuseService.createMonitorPaymentFromMuse({ payload: { nome: 'Lucas', valor: 100, eventoCodigo: 9999 } }),
+        err => err.status === 400
+    );
+    await assert.rejects(
+        () => MuseService.createMonitorPaymentFromMuse({ payload: { nome: 'Lucas', valorBase: 100, valor: 999 } }),
+        err => err.status === 400
+    );
+    await assert.rejects(
+        () => MuseService.createMonitorPaymentFromMuse({ payload: { nome: 'Lucas', valor: 100, tipo: 'diverso' } }),
+        err => err.status === 400
+    );
+    await assert.rejects(
+        () => MuseService.createMonitorPaymentFromMuse({ payload: { nome: 'Lucas', valor: 100, statusPagamento: 'Pago' } }),
+        err => err.status === 400
+    );
+    await assert.rejects(
+        () => MuseService.createMonitorPaymentFromMuse({ payload: { nome: 'Lucas', valor: 100, horaEntrada: '25:00' } }),
+        err => err.status === 400
+    );
+});
+
+test('MuseService gastos com evento: criar por código, editar atribuição e remover', async () => {
+    resetMocks();
+    mockState.events = [
+        { id: 98765, code: 1215, date: '2026-12-24', eventType: 'event', status: 'cadastro_completo', items: [], assignments: [] },
+        { id: 98766, code: 1216, date: '2026-12-19', eventType: 'event', status: 'cadastro_completo', items: [], assignments: [] }
+    ];
+
+    // Criação já atribuída ao evento pelo código amigável
+    const created = await MuseService.createExpenseFromMuse({
+        payload: { descricao: 'Diesel evento Natal', valor: 300, data: '2026-12-24', categoria: 'Combustível', eventoCodigo: '#1215' }
+    });
+    assert.equal(created.lancamento.eventoId, 98765);
+
+    // Código inexistente -> 400
+    await assert.rejects(
+        () => MuseService.createExpenseFromMuse({
+            payload: { descricao: 'X', valor: 10, data: '2026-12-24', eventoCodigo: 9999 }
+        }),
+        err => err.status === 400
+    );
+
+    // Edição troca a atribuição para outro evento (por id interno)
+    const moved = await MuseService.updateExpenseFromMuse({
+        id: created.lancamento.id,
+        payload: { eventoId: 98766 }
+    });
+    assert.equal(moved.lancamento.eventoId, 98766);
+
+    // Edição por código e remoção com null
+    const byCode = await MuseService.updateExpenseFromMuse({
+        id: created.lancamento.id,
+        payload: { eventoCodigo: 1215 }
+    });
+    assert.equal(byCode.lancamento.eventoId, 98765);
+
+    const cleared = await MuseService.updateExpenseFromMuse({
+        id: created.lancamento.id,
+        payload: { eventoId: null }
+    });
+    assert.equal(cleared.lancamento.eventoId, null);
+
+    // Evento inexistente na edição -> 400
+    await assert.rejects(
+        () => MuseService.updateExpenseFromMuse({ id: created.lancamento.id, payload: { eventoId: 123 } }),
+        err => err.status === 400
+    );
 });

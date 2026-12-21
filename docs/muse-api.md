@@ -1,6 +1,6 @@
 # API Privada do Muse — Sistema Operante (Aero Festas)
 
-Integração dedicada em `/api/muse/*` para permitir ao Muse consultar a **agenda**, a **disponibilidade/estoque**, o **resumo financeiro** e **lançar/editar gastos com comprovante**, sem expor credenciais de administrador, CPF/CNPJ, contratos ou dados bancários sensíveis.
+Integração dedicada em `/api/muse/*` para permitir ao Muse consultar a **agenda**, a **disponibilidade/estoque**, o **resumo financeiro**, **lançar/editar gastos com comprovante (inclusive atribuídos a um evento)** e **lançar pagamentos de monitores**, sem expor credenciais de administrador, CPF/CNPJ, contratos ou dados bancários sensíveis.
 
 ---
 
@@ -35,7 +35,7 @@ Integração dedicada em `/api/muse/*` para permitir ao Muse consultar a **agend
   - Chaves enviadas na URL (`?api_key=`, `?token=`, `?key=`) são **recusadas (`401`)**.
 - **Métodos permitidos:**
   - `GET` (e `HEAD`) em todos os endpoints abaixo.
-  - `POST` **somente** em `/api/muse/financeiro/comprovantes/analisar` e `/api/muse/financeiro/gastos`.
+  - `POST` **somente** em `/api/muse/financeiro/comprovantes/analisar`, `/api/muse/financeiro/gastos` e `/api/muse/financeiro/pagamentos-monitores`.
   - `PATCH` **somente** em `/api/muse/financeiro/gastos/:id` (edição de gasto existente).
   - Qualquer `PUT`, `DELETE`, `PATCH` em outras rotas ou `POST` em outras rotas retorna `405 Method Not Allowed`.
 - **Rate limit:**
@@ -110,7 +110,7 @@ Lista contas fixas indicando quais estão ativas e já pagas no mês (`mes`, `an
 Lista diárias/pagamentos de monitores (`inicio`, `fim`, `status`: `Executado` | `Pendente` | `todos`).
 
 #### `GET /api/muse/financeiro/opcoes`
-Lista categorias de gasto, contas bancárias cadastradas (sem agência/número), formas de pagamento e detalhes válidos para auxiliar o Muse ao lançar despesas.
+Lista categorias de gasto, contas bancárias cadastradas (sem agência/número), monitores cadastrados (somente `id`/`nome`/`status`, sem dados pessoais), formas de pagamento e detalhes válidos para auxiliar o Muse ao lançar despesas e pagamentos de monitores.
 
 ---
 
@@ -120,7 +120,7 @@ Lista categorias de gasto, contas bancárias cadastradas (sem agência/número),
 Lê um comprovante (JPG, PNG, WebP, AVIF, HEIC ou PDF até 15 MB) via IA + checagem de duplicidade, **sem gravar** no banco nem subir para o Storage. Ideal quando o usuário quer revisar antes de confirmar o lançamento.
 - **Entrada (`multipart/form-data` ou JSON):**
   - Multipart: arquivo no campo `comprovante` (ou `file`) + `descricao` opcional (dica de contexto).
-  - JSON: `{ "comprovanteBase64": "...", "comprovanteMimeType": "image/jpeg", "comprovanteNomeArquivo": "nota.jpg", "descricao": "Abastecimento Hilux" }`
+  - JSON: `{ "comprovanteBase64": "...", "comprovanteMimeType": "image/jpeg", "comprovanteNomeArquivo": "nota.jpg", "descricao": "Abastecimento Hilux", "destino": "gasto" }` — `destino: "monitor"` orienta a leitura/duplicidade para pagamento de monitor (a dica em `descricao` pode trazer o nome do monitor).
 - **Resposta `200`:** `{ dadosExtraidos: { descricao, valor, data, categoria, formaPagamento, contaSugeridaId, detalhe, codigoAutenticacao, observacoes }, duplicado }`
 
 #### `POST /api/muse/financeiro/gastos`
@@ -136,7 +136,7 @@ Lança uma despesa (`type: "EXPENSE"`) no financeiro, anexando opcionalmente o c
     - `contaId` ou `contaNome` (opcional — valida existência em `bankAccount`)
     - `detalhe` (opcional — ex.: `'Diesel'`, `'Gasolina'`, `'Marmitex'`)
     - `declaradoPor` (opcional — padrão `'Muse'`)
-    - `eventoId` (opcional — vincula o gasto a um evento existente)
+    - `eventoId` (opcional — id interno do evento) ou `eventoCodigo` (opcional — código amigável, ex.: `1215` ou `"#1215"`); vincula o gasto ao evento, validando a existência
     - `codigoAutenticacao` (opcional — código E2E PIX / autenticação; também pode ser extraído pela IA)
     - `extrairComIA` (`true` | `false` — padrão `true` quando há comprovante sem `valor`)
     - `forcarDuplicado` (`true` | `false` — padrão `false`)
@@ -170,9 +170,24 @@ Lança uma despesa (`type: "EXPENSE"`) no financeiro, anexando opcionalmente o c
 #### `PATCH /api/muse/financeiro/gastos/:id`
 Edita um gasto existente (`type: "EXPENSE"`) pelo id retornado no lançamento/listagem, registrando auditoria `UPDATE` como `Muse (API)` e marcando `updatedBy`. Não apaga lançamento, não altera o tipo (não vira receita), não troca comprovante nem `codigoAutenticacao`, e receitas não podem ser editadas por esta rota (`400`).
 - **Entrada (JSON, ao menos um campo editável):**
-  - `descricao`, `valor` (número > 0), `data` (`YYYY-MM-DD`), `categoria`, `formaPagamento`, `contaId` ou `contaNome`, `detalhe` — mesma validação da criação; `contaId`/`detalhe`/`formaPagamento` vazios limpam o campo.
+  - `descricao`, `valor` (número > 0), `data` (`YYYY-MM-DD`), `categoria`, `formaPagamento`, `contaId` ou `contaNome`, `detalhe`, `eventoId` ou `eventoCodigo` — mesma validação da criação; `contaId`/`detalhe`/`formaPagamento` vazios limpam o campo e `eventoId: null` (ou `""`) remove a atribuição ao evento.
   - `forcarDuplicado` (`true` | `false` — padrão `false`): se a edição mudar `valor`/`data` para coincidir com outro gasto em `±1` dia, a API recusa com `409` (ignorando o próprio lançamento); reenvie com `true` apenas após confirmação.
 - **Resposta `200`:** `{ atualizado: true, lancamento: { ... } }` (mesmo formato do `POST`). `404` se o id não existir.
+
+#### `POST /api/muse/financeiro/pagamentos-monitores`
+Lança um pagamento de monitor no mesmo modelo do sistema web (`PagamentoMonitor` — **não** é um gasto/`Transaction`), com comprovante opcional no Firebase Storage e auditoria `CREATE` como `Muse (API)`. Escopo `finance:write`.
+- **Entrada (`multipart/form-data` ou JSON):**
+  - Arquivo opcional: `comprovante` (ou `file`) via multipart, ou `comprovanteBase64` (+ `comprovanteMimeType`, `comprovanteNomeArquivo` opcionais) via JSON.
+  - Monitor: `monitorId` (cadastrado — veja `monitores` em `financeiro/opcoes`; o nome gravado é o do cadastro) **ou** `nome` (monitor avulso).
+  - Valores: `valor` (total) **ou** componentes `valorBase` + `adicional` (motorista) + `horasExtras` + `indicacoes` × R$ 20. Se total e componentes forem enviados, precisam bater (senão `400`). Total gravado em `pagamento`, como no sistema web.
+  - `data` (`YYYY-MM-DD`, dia do evento/trabalho — padrão: data do evento vinculado, senão hoje em `America/Sao_Paulo`), `dataPagamento` (padrão: hoje quando `Executado`; `null` quando `Pendente`), `statusPagamento` (`Executado` | `Pendente`, padrão `Executado`).
+  - `tipo` (`diaria` | `diverso`, padrão `diaria`; `diverso` exige `descricao`), `descricao`, `observacoes`.
+  - Evento: `eventoId` (id interno) ou `eventoCodigo` (ex.: `"#1215"`), validando a existência; gravado como texto em `eventoId`, igual ao sistema web.
+  - Jornada: `foiMotorista` (bool), `numEventos`, `horaEntrada`/`horaSaida` (`HH:MM`), `horasDiaria` (padrão `11`).
+  - `contaId`/`contaNome` e `formaPagamento` (opcionais): o modelo `PagamentoMonitor` não tem essas colunas, então a conta é validada e conta/forma são anotadas no início de `observacoes` (ex.: `"Conta: Neon · Forma: PIX · Lançado via Muse"`), sem criar gasto paralelo.
+  - `codigoAutenticacao` (opcional — E2E PIX/autenticação), `forcarDuplicado` (padrão `false`), `chaveIdempotencia` (opcional).
+- **Proteção anti-duplicidade (`409 Conflict`):** mesmo `codigoAutenticacao` já lançado (em gastos ou monitores), ou mesmo monitor + mesma `data` + mesmo total. Reenvie com `forcarDuplicado: true` apenas após confirmação.
+- **Resposta `201` (ou `200` se `jaExistia: true` via idempotência):** `{ jaExistia, comprovanteAnexado, avisoStorage, pagamento: { id, data, dataPagamento, monitorId, monitorNome, tipo, descricao, valorBase, adicional, horasExtras, horasDiaria, indicacoes, total, statusPagamento, foiMotorista, numEventos, horaEntrada, horaSaida, eventoId, temComprovante, observacoes } }`
 
 ---
 
@@ -183,6 +198,6 @@ Edita um gasto existente (`type: "EXPENSE"`) pelo id retornado no lançamento/li
 - `403`: chave válida, mas sem o escopo exigido pela rota (`agenda:read`, `finance:read` ou `finance:write`).
 - `404`: evento ou gasto não encontrado.
 - `405`: método HTTP não permitido nesta rota.
-- `409`: possível comprovante/gasto duplicado (use `forcarDuplicado: true` apenas após confirmação).
+- `409`: possível comprovante/gasto/pagamento de monitor duplicado (use `forcarDuplicado: true` apenas após confirmação).
 - `429`: limite de requisições excedido.
 - `503`: `MUSE_API_KEY_HASH` não configurada na Railway (ou `GEMINI_API_KEY` ausente quando necessária).

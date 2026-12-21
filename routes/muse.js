@@ -196,7 +196,7 @@ router.get('/financeiro/opcoes', requireMuseScope('finance:read'), async (req, r
     }
 });
 
-// ---------------- FINANCEIRO (ESCRITA CONTROLADA: GASTOS + COMPROVANTES) ----------------
+// ---------------- FINANCEIRO (ESCRITA CONTROLADA: GASTOS, MONITORES + COMPROVANTES) ----------------
 
 router.post(
     '/financeiro/comprovantes/analisar',
@@ -209,7 +209,8 @@ router.post(
             const data = await MuseService.analyzeReceiptForMuse({
                 file,
                 base64Payload: req.body || {},
-                descricao: req.body?.descricao ?? req.body?.description
+                descricao: req.body?.descricao ?? req.body?.description,
+                destino: req.body?.destino
             });
             res.json(data);
         } catch (err) {
@@ -227,6 +228,25 @@ router.post(
         try {
             const file = req.files?.comprovante?.[0] || req.files?.file?.[0] || null;
             const result = await MuseService.createExpenseFromMuse({
+                file,
+                payload: req.body || {}
+            });
+            res.status(result.jaExistia ? 200 : 201).json(result);
+        } catch (err) {
+            handleMuseRouteError(err, res, next);
+        }
+    }
+);
+
+router.post(
+    '/financeiro/pagamentos-monitores',
+    requireMuseScope('finance:write'),
+    museWriteLimiter,
+    optionalReceiptUpload,
+    async (req, res, next) => {
+        try {
+            const file = req.files?.comprovante?.[0] || req.files?.file?.[0] || null;
+            const result = await MuseService.createMonitorPaymentFromMuse({
                 file,
                 payload: req.body || {}
             });

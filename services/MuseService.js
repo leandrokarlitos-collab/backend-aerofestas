@@ -1076,7 +1076,9 @@ async function listMonitorPayments({ inicio, fim, status } = {}) {
             total: round2(p.pagamento),
             statusPagamento: p.statusPagamento,
             foiMotorista: Boolean(p.foiMotorista),
+            monitorId: p.monitorId || null,
             eventoId: p.eventoId || null,
+            temComprovante: Boolean(p.receiptUrl),
             observacoes: p.observacoes || null
         }))
     };
@@ -1203,16 +1205,26 @@ function formatMuseExpense(t) {
  * Retorna categorias, contas (sem agência/número) e opções válidas para lançar gastos.
  */
 async function getFinanceOptions() {
-    const [categories, accounts] = await Promise.all([
+    const [categories, accounts, monitors] = await Promise.all([
         prisma.expenseCategory.findMany({ orderBy: { name: 'asc' } }),
-        prisma.bankAccount.findMany({ orderBy: { name: 'asc' } })
+        prisma.bankAccount.findMany({ orderBy: { name: 'asc' } }),
+        (prisma.monitor
+            ? prisma.monitor.findMany({ orderBy: { nome: 'asc' }, select: { id: true, nome: true, status: true } })
+            : Promise.resolve([])).catch(() => [])
     ]);
 
     return {
         categoriasGastos: categories.map(c => ({ id: c.id, nome: c.name })),
         contas: accounts.map(a => ({ id: a.id, nome: a.name, banco: a.bank, tipo: a.type })),
+        // Somente id/nome/status para resolver monitorId ao lançar pagamento;
+        // nenhum dado pessoal do monitor (CPF, telefone, endereço) é exposto.
+        monitores: monitors
+            .filter(m => m.status !== 'desqualificado')
+            .map(m => ({ id: m.id, nome: m.nome, status: m.status || null })),
         formasPagamento: FORMAS_PAGAMENTO_PADRAO,
-        detalhesGasto: DETALHES_GASTO_PADRAO
+        detalhesGasto: DETALHES_GASTO_PADRAO,
+        tiposPagamentoMonitor: ['diaria', 'diverso'],
+        statusPagamentoMonitor: ['Executado', 'Pendente']
     };
 }
 
@@ -1298,10 +1310,395 @@ async function checkExpenseDuplicate({ authCode, amount, date, excludeId = null 
     return null;
 }
 
+function parseMoneyValue(raw, fieldLabel) {
+    if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+    const strVal = String(raw).trim();
+    const normalizedVal = /^-?\d+,\d{1,2}$/.test(strVal) ? strVal.replace(',', '.') : strVal;
+    const value = Number(normalizedVal);
+    if (!Number.isFinite(value)) {
+        throw httpError(400, `Parâmetro "${fieldLabel}" inválido. Informe um número.`);
+    }
+    return round2(value);
+}
+
+/**
+ * Resolve a referência de evento de um payload de escrita.
+ * Aceita eventoId/eventId (id numérico interno) ou eventoCodigo/codigoEvento
+ * (código amigável, com ou sem "#", ex.: "#1215"). Retorna null quando nenhum
+ * dos campos foi informado, ou { id, code, date } do evento existente.
+ */
+async function resolveEventoRef(payload = {}) {
+    const rawCodigo = payload.eventoCodigo ?? payload.codigoEvento ?? payload.eventCode;
+    if (rawCodigo !== undefined && rawCodigo !== null && String(rawCodigo).trim() !== '') {
+        const codeNum = parseInt(String(rawCodigo).trim().replace(/^#/, ''), 10);
+        if (!Number.isInteger(codeNum) || codeNum <= 0) {
+            throw httpError(400, 'Parâmetro "eventoCodigo" inválido. Use o código do evento, ex.: 1215 ou #1215.');
+        }
+        const ev = await prisma.event.findUnique({
+            where: { code: codeNum },
+            select: { id: true, code: true, date: true }
+        });
+        if (!ev) {
+            throw httpError(400, `Evento com código #${codeNum} não encontrado.`);
+        }
+        return ev;
+    }
+
+    const rawEventoId = payload.eventoId ?? payload.eventId;
+    if (rawEventoId === undefined || rawEventoId === null || String(rawEventoId).trim() === '') {
+        return null;
+    }
+    const evNum = parseFloat(rawEventoId);
+    if (!Number.isFinite(evNum)) {
+        throw httpError(400, 'Parâmetro "eventoId" inválido.');
+    }
+    const ev = await prisma.event.findUnique({
+        where: { id: evNum },
+        select: { id: true, code: true, date: true }
+    });
+    if (!ev) {
+        throw httpError(400, 'Evento vinculado (eventoId) não encontrado. Se o número for o código amigável (#1215), envie em "eventoCodigo".');
+    }
+    return ev;
+}
+
+function formatMuseMonitorPayment(p) {
+    return {
+        id: p.id,
+        data: p.data,
+        dataPagamento: p.dataPagamento || null,
+        monitorId: p.monitorId || null,
+        monitorNome: p.nome,
+        tipo: p.tipo,
+        descricao: p.descricao || null,
+        valorBase: round2(p.valorBase),
+        adicional: round2(p.adicional),
+        horasExtras: round2(p.horasExtras),
+        horasDiaria: p.horasDiaria ?? null,
+        indicacoes: p.indicacoes || 0,
+        total: round2(p.pagamento),
+        statusPagamento: p.statusPagamento,
+        foiMotorista: Boolean(p.foiMotorista),
+        numEventos: p.numEventos ?? null,
+        horaEntrada: p.horaEntrada || null,
+        horaSaida: p.horaSaida || null,
+        eventoId: p.eventoId || null,
+        temComprovante: Boolean(p.receiptUrl),
+        observacoes: p.observacoes || null
+    };
+}
+
+/**
+ * Duplicidade de pagamento de monitor: código de autenticação exato (em gastos
+ * ou monitores) ou mesmo monitor + mesma data + mesmo total.
+ */
+async function checkMonitorPaymentDuplicate({ authCode, nome, data, total, excludeId = null }) {
+    if (authCode) {
+        const dup = await checkExpenseDuplicate({ authCode, amount: null, date: null });
+        if (dup) return dup;
+    }
+    if (nome && data && isIsoDate(data) && total != null && Number.isFinite(total)) {
+        const candidates = await prisma.pagamentoMonitor.findMany({
+            where: {
+                data,
+                pagamento: { gte: total - 0.01, lte: total + 0.01 },
+                ...(excludeId ? { id: { not: excludeId } } : {})
+            },
+            take: 10,
+            select: { id: true, data: true, nome: true, pagamento: true, descricao: true, eventoId: true }
+        });
+        const normNome = normalizeStr(nome);
+        const same = candidates.find(p => normalizeStr(p.nome) === normNome);
+        if (same) {
+            return {
+                nivel: 'possivel',
+                destino: 'monitor',
+                mensagem: 'Já existe um pagamento deste monitor com o mesmo valor nesta data. Confira para não duplicar.',
+                existente: {
+                    id: same.id,
+                    data: same.data,
+                    descricao: `Monitor: ${same.nome}${same.descricao ? ' — ' + same.descricao : ''}`,
+                    valor: round2(same.pagamento),
+                    categoria: null,
+                    eventoId: same.eventoId || null
+                }
+            };
+        }
+    }
+    return null;
+}
+
+const VALOR_INDICACAO_MONITOR = 20;
+
+/**
+ * Lança um pagamento de monitor (PagamentoMonitor, mesmo modelo do sistema web)
+ * a partir do Muse, com comprovante opcional, vínculo opcional a evento e a
+ * monitor cadastrado, anti-duplicidade, idempotência e auditoria.
+ * O modelo não tem conta/forma de pagamento: se informadas, são validadas e
+ * registradas no início das observações para não se perder a informação.
+ */
+async function createMonitorPaymentFromMuse({ file, payload = {} } = {}) {
+    const validatedFile = normalizeUploadedReceiptFile(file, payload);
+    const forcarDuplicado = parseBooleanFlag(payload.forcarDuplicado, false);
+
+    const rawIdemKey = payload.chaveIdempotencia ?? payload.idempotencyKey;
+    const chaveIdempotencia = rawIdemKey !== undefined && rawIdemKey !== null
+        ? String(rawIdemKey).trim().slice(0, 120)
+        : '';
+
+    let paymentId = null;
+    if (chaveIdempotencia) {
+        paymentId = 'muse_mon_' + crypto.createHash('sha256').update(chaveIdempotencia).digest('hex').slice(0, 24);
+        const existing = await prisma.pagamentoMonitor.findUnique({ where: { id: paymentId } });
+        if (existing) {
+            return {
+                jaExistia: true,
+                comprovanteAnexado: Boolean(existing.receiptUrl),
+                avisoStorage: null,
+                pagamento: formatMuseMonitorPayment(existing)
+            };
+        }
+    }
+
+    // Monitor: cadastrado (monitorId) ou avulso (nome)
+    const rawMonitorId = (payload.monitorId ?? '').toString().trim();
+    let monitorIdFinal = null;
+    let nomeFinal = (payload.nome ?? payload.monitorNome ?? payload.monitor ?? '').toString().trim().slice(0, 160);
+    if (rawMonitorId) {
+        if (!prisma.monitor) throw httpError(400, 'Cadastro de monitores indisponível para validar "monitorId".');
+        const monitor = await prisma.monitor.findUnique({
+            where: { id: rawMonitorId },
+            select: { id: true, nome: true }
+        });
+        if (!monitor) throw httpError(400, 'Monitor informado (monitorId) não encontrado.');
+        monitorIdFinal = monitor.id;
+        nomeFinal = monitor.nome;
+    }
+    if (!nomeFinal) {
+        throw httpError(400, 'Informe o monitor: "nome" (avulso) ou "monitorId" (cadastrado, veja financeiro/opcoes).');
+    }
+
+    // Evento vinculado (opcional)
+    const evento = await resolveEventoRef(payload);
+    const eventoIdFinal = evento ? String(evento.id) : null;
+
+    // Datas: data = dia do evento/trabalho; dataPagamento = dia em que pagou
+    const rawData = payload.data ?? payload.date;
+    let dataFinal;
+    if (rawData !== undefined && rawData !== null && String(rawData).trim() !== '') {
+        dataFinal = String(rawData).trim();
+        if (!isIsoDate(dataFinal)) throw httpError(400, 'Parâmetro "data" inválido. Use o formato YYYY-MM-DD.');
+    } else if (evento?.date && isIsoDate(evento.date)) {
+        dataFinal = evento.date;
+    } else {
+        dataFinal = getTodaySaoPaulo();
+    }
+
+    const rawStatus = (payload.statusPagamento ?? payload.status ?? 'Executado').toString().trim();
+    const statusFinal = ['Executado', 'Pendente'].find(s => normalizeStr(s) === normalizeStr(rawStatus));
+    if (!statusFinal) {
+        throw httpError(400, 'Parâmetro "statusPagamento" inválido (use Executado ou Pendente).');
+    }
+
+    const rawDataPagamento = payload.dataPagamento ?? payload.paymentDate;
+    let dataPagamentoFinal = null;
+    if (rawDataPagamento !== undefined && rawDataPagamento !== null && String(rawDataPagamento).trim() !== '') {
+        dataPagamentoFinal = String(rawDataPagamento).trim();
+        if (!isIsoDate(dataPagamentoFinal)) throw httpError(400, 'Parâmetro "dataPagamento" inválido. Use o formato YYYY-MM-DD.');
+    } else if (statusFinal === 'Executado') {
+        dataPagamentoFinal = getTodaySaoPaulo();
+    }
+
+    // Tipo e descrição
+    const rawTipo = (payload.tipo ?? payload.type ?? 'diaria').toString().trim().toLowerCase();
+    if (!['diaria', 'diverso'].includes(rawTipo)) {
+        throw httpError(400, 'Parâmetro "tipo" inválido (use diaria ou diverso).');
+    }
+    const descricaoFinal = (payload.descricao ?? payload.description ?? '').toString().trim().slice(0, 300) || null;
+    if (rawTipo === 'diverso' && !descricaoFinal) {
+        throw httpError(400, 'Informe "descricao" para pagamento do tipo diverso.');
+    }
+
+    // Valores: total informado (valor/total/pagamento) ou componentes.
+    // Total do sistema = valorBase + adicional + horasExtras + indicacoes * R$ 20.
+    const totalInformado = parseMoneyValue(payload.valor ?? payload.total ?? payload.pagamento ?? payload.amount, 'valor');
+    let valorBase = parseMoneyValue(payload.valorBase ?? payload.base, 'valorBase');
+    const adicional = parseMoneyValue(payload.adicional, 'adicional') ?? 0;
+    const horasExtras = parseMoneyValue(payload.horasExtras, 'horasExtras') ?? 0;
+    const rawIndicacoes = payload.indicacoes ?? payload.indicacoesPagas;
+    let indicacoes = 0;
+    if (rawIndicacoes !== undefined && rawIndicacoes !== null && String(rawIndicacoes).trim() !== '') {
+        indicacoes = Number(rawIndicacoes);
+        if (!Number.isInteger(indicacoes) || indicacoes < 0 || indicacoes > 100) {
+            throw httpError(400, 'Parâmetro "indicacoes" inválido (inteiro de 0 a 100).');
+        }
+    }
+    for (const [label, v] of [['adicional', adicional], ['horasExtras', horasExtras]]) {
+        if (v < 0 || v > 1000000) throw httpError(400, `Parâmetro "${label}" inválido (de 0 a 1.000.000).`);
+    }
+
+    const componentesInformados = valorBase !== null
+        || payload.adicional !== undefined || payload.horasExtras !== undefined || indicacoes > 0;
+    let totalFinal;
+    if (componentesInformados) {
+        if (valorBase === null) valorBase = 0;
+        if (valorBase < 0 || valorBase > 1000000) throw httpError(400, 'Parâmetro "valorBase" inválido (de 0 a 1.000.000).');
+        totalFinal = round2(valorBase + adicional + horasExtras + indicacoes * VALOR_INDICACAO_MONITOR);
+        if (totalInformado !== null && Math.abs(totalInformado - totalFinal) > 0.01) {
+            throw httpError(400, `Total informado (R$ ${totalInformado}) não bate com os componentes (valorBase + adicional + horasExtras + indicações x R$ ${VALOR_INDICACAO_MONITOR} = R$ ${totalFinal}). Corrija um dos lados.`);
+        }
+    } else if (totalInformado !== null) {
+        valorBase = totalInformado;
+        totalFinal = totalInformado;
+    } else {
+        throw httpError(400, 'Informe o valor do pagamento: "valor" (total) ou os componentes "valorBase", "adicional", "horasExtras", "indicacoes".');
+    }
+    if (!Number.isFinite(totalFinal) || totalFinal <= 0 || totalFinal > 1000000) {
+        throw httpError(400, 'Informe um valor válido para o pagamento (maior que zero e até 1.000.000).');
+    }
+
+    // Jornada / motorista
+    const foiMotorista = parseBooleanFlag(payload.foiMotorista ?? payload.motorista, false);
+    let numEventos = null;
+    if (payload.numEventos !== undefined && payload.numEventos !== null && String(payload.numEventos).trim() !== '') {
+        numEventos = Number(payload.numEventos);
+        if (!Number.isFinite(numEventos) || numEventos < 0 || numEventos > 100) {
+            throw httpError(400, 'Parâmetro "numEventos" inválido.');
+        }
+    }
+    let horasDiaria = 11;
+    if (payload.horasDiaria !== undefined && payload.horasDiaria !== null && String(payload.horasDiaria).trim() !== '') {
+        horasDiaria = Number(payload.horasDiaria);
+        if (!Number.isFinite(horasDiaria) || horasDiaria <= 0 || horasDiaria > 24) {
+            throw httpError(400, 'Parâmetro "horasDiaria" inválido (de 0 a 24).');
+        }
+    }
+    const parseHora = (raw, label) => {
+        if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+        const h = String(raw).trim();
+        if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(h)) throw httpError(400, `Parâmetro "${label}" inválido. Use HH:MM.`);
+        return h;
+    };
+    const horaEntrada = parseHora(payload.horaEntrada, 'horaEntrada');
+    const horaSaida = parseHora(payload.horaSaida, 'horaSaida');
+
+    // Conta/forma de pagamento não têm coluna no modelo: validar e anotar.
+    const rawContaId = (payload.contaId ?? payload.accountId ?? '').toString().trim();
+    const rawContaNome = (payload.contaNome ?? '').toString().trim();
+    let contaNomeFinal = null;
+    if (rawContaId || rawContaNome) {
+        const accounts = await prisma.bankAccount.findMany({ orderBy: { name: 'asc' } });
+        let acc = null;
+        if (rawContaId) {
+            acc = accounts.find(a => a.id === rawContaId);
+            if (!acc) throw httpError(400, 'Conta bancária informada (contaId) não encontrada.');
+        } else {
+            const normAcc = normalizeStr(rawContaNome);
+            acc = accounts.find(a => normalizeStr(a.name) === normAcc)
+                || accounts.find(a => normalizeStr(a.name).includes(normAcc));
+            if (!acc) throw httpError(400, 'Conta bancária informada (contaNome) não encontrada.');
+        }
+        contaNomeFinal = acc.name;
+    }
+    const formaPagamentoFinal = (payload.formaPagamento ?? payload.paymentMethod ?? '').toString().trim().slice(0, 60) || null;
+
+    let observacoesFinal = (payload.observacoes ?? payload.observacao ?? payload.notes ?? '').toString().trim().slice(0, 1000) || null;
+    const anotacaoPagamento = [
+        contaNomeFinal ? `Conta: ${contaNomeFinal}` : null,
+        formaPagamentoFinal ? `Forma: ${formaPagamentoFinal}` : null,
+        'Lançado via Muse'
+    ].filter(Boolean).join(' · ');
+    observacoesFinal = observacoesFinal ? `${anotacaoPagamento} — ${observacoesFinal}` : anotacaoPagamento;
+
+    const receiptAuthCode = String(payload.codigoAutenticacao ?? payload.receiptAuthCode ?? '').trim().slice(0, 120) || null;
+
+    if (!forcarDuplicado) {
+        const dup = await checkMonitorPaymentDuplicate({
+            authCode: receiptAuthCode,
+            nome: nomeFinal,
+            data: dataFinal,
+            total: totalFinal
+        });
+        if (dup) {
+            const err = httpError(409, dup.mensagem);
+            err.duplicado = dup;
+            throw err;
+        }
+    }
+
+    let uploadResult = null;
+    if (validatedFile) {
+        uploadResult = await uploadReceipt({
+            file: validatedFile,
+            user: { name: 'Muse (API)', email: 'muse@api.local' }
+        });
+    }
+    const receiptUrl = uploadResult?.url || null;
+
+    const finalId = paymentId || (`muse_mon_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`);
+    const created = await prisma.pagamentoMonitor.create({
+        data: {
+            id: finalId,
+            data: dataFinal,
+            dataPagamento: dataPagamentoFinal,
+            eventoId: eventoIdFinal,
+            monitorId: monitorIdFinal,
+            nome: nomeFinal,
+            valorBase,
+            adicional,
+            horasExtras,
+            horasDiaria,
+            pagamento: totalFinal,
+            statusPagamento: statusFinal,
+            horaEntrada,
+            horaSaida,
+            foiMotorista,
+            numEventos,
+            observacoes: observacoesFinal,
+            tipo: rawTipo,
+            descricao: descricaoFinal,
+            indicacoes,
+            receiptUrl,
+            receiptAuthCode
+        }
+    });
+
+    try {
+        Promise.resolve(logAudit({
+            entityType: 'PagamentoMonitor',
+            entityId: created.id,
+            action: 'CREATE',
+            user: { id: 'muse-api', name: 'Muse (API)', email: 'muse@api.local' },
+            snapshot: {
+                id: created.id,
+                data: created.data,
+                dataPagamento: created.dataPagamento,
+                nome: created.nome,
+                monitorId: created.monitorId,
+                eventoId: created.eventoId,
+                pagamento: created.pagamento,
+                statusPagamento: created.statusPagamento,
+                tipo: created.tipo,
+                hasReceipt: Boolean(receiptUrl),
+                source: 'muse-api'
+            }
+        })).catch(err => console.error('[muse][audit] erro silencioso:', err));
+    } catch (err) {
+        console.error('[muse][audit] falha síncrona:', err);
+    }
+
+    return {
+        jaExistia: false,
+        comprovanteAnexado: Boolean(receiptUrl),
+        avisoStorage: uploadResult?.warning || null,
+        pagamento: formatMuseMonitorPayment(created)
+    };
+}
+
 /**
  * Lê e extrai dados de um comprovante com IA (dry-run, sem gravar no banco nem fazer upload).
  */
-async function analyzeReceiptForMuse({ file, base64Payload, descricao } = {}) {
+async function analyzeReceiptForMuse({ file, base64Payload, descricao, destino } = {}) {
     const validatedFile = normalizeUploadedReceiptFile(file, base64Payload);
     if (!validatedFile) {
         throw httpError(400, 'Envie uma foto, print ou PDF do comprovante.');
@@ -1311,10 +1708,18 @@ async function analyzeReceiptForMuse({ file, base64Payload, descricao } = {}) {
         throw httpError(503, 'Leitura automática de comprovante (GEMINI_API_KEY) não configurada no servidor.');
     }
 
-    const [categories, accounts, vehicles] = await Promise.all([
+    const destinoFinal = String(destino ?? base64Payload?.destino ?? 'gasto').trim().toLowerCase();
+    if (!['gasto', 'monitor'].includes(destinoFinal)) {
+        throw httpError(400, 'Parâmetro "destino" inválido (use gasto ou monitor).');
+    }
+
+    const [categories, accounts, vehicles, monitors] = await Promise.all([
         prisma.expenseCategory.findMany({ orderBy: { name: 'asc' } }),
         prisma.bankAccount.findMany({ orderBy: { name: 'asc' } }),
-        prisma.vehicle.findMany({ where: { active: true }, orderBy: { name: 'asc' } }).catch(() => [])
+        prisma.vehicle.findMany({ where: { active: true }, orderBy: { name: 'asc' } }).catch(() => []),
+        destinoFinal === 'monitor' && prisma.monitor
+            ? prisma.monitor.findMany({ orderBy: { nome: 'asc' }, select: { id: true, nome: true } }).catch(() => [])
+            : Promise.resolve([])
     ]);
 
     const hint = descricao ? String(descricao).trim().slice(0, 500) : '';
@@ -1323,24 +1728,32 @@ async function analyzeReceiptForMuse({ file, base64Payload, descricao } = {}) {
         mimetype: validatedFile.mimetype,
         originalname: validatedFile.originalname,
         hint,
-        targetHint: 'gasto',
+        targetHint: destinoFinal,
         categories,
         accounts,
         vehicles,
-        monitors: [],
+        monitors,
         pendingMonitorPayments: [],
         userName: 'Muse',
         todayIso: getTodaySaoPaulo()
     });
 
     const parsed = aiResult.parsed;
-    const duplicado = await checkExpenseDuplicate({
-        authCode: parsed.authCode,
-        amount: parsed.amount,
-        date: parsed.date
-    });
+    const duplicado = destinoFinal === 'monitor'
+        ? await checkMonitorPaymentDuplicate({
+            authCode: parsed.authCode,
+            nome: hint || null,
+            data: parsed.date,
+            total: parsed.amount
+        })
+        : await checkExpenseDuplicate({
+            authCode: parsed.authCode,
+            amount: parsed.amount,
+            date: parsed.date
+        });
 
     return {
+        destino: destinoFinal,
         dadosExtraidos: {
             descricao: parsed.description || null,
             valor: parsed.amount ?? null,
@@ -1493,20 +1906,9 @@ async function createExpenseFromMuse({ file, payload = {} } = {}) {
     const detalheFinal = (payload.detalhe ?? payload.expenseDetail ?? parsed?.expenseDetail ?? '').toString().trim().slice(0, 80) || null;
     const declaradoPorFinal = (payload.declaradoPor ?? payload.declaredBy ?? 'Muse').toString().trim().slice(0, 120) || 'Muse';
 
-    // Evento vinculado (opcional)
-    const rawEventoId = payload.eventoId ?? payload.eventId;
-    let eventoIdFinal = null;
-    if (rawEventoId !== undefined && rawEventoId !== null && String(rawEventoId).trim() !== '') {
-        const evNum = parseFloat(rawEventoId);
-        if (!Number.isFinite(evNum)) {
-            throw httpError(400, 'Parâmetro "eventoId" inválido.');
-        }
-        const evExists = await prisma.event.findUnique({ where: { id: evNum }, select: { id: true } });
-        if (!evExists) {
-            throw httpError(400, 'Evento vinculado (eventoId) não encontrado.');
-        }
-        eventoIdFinal = evNum;
-    }
+    // Evento vinculado (opcional): eventoId (id interno) ou eventoCodigo (#1215)
+    const eventoVinculado = await resolveEventoRef(payload);
+    const eventoIdFinal = eventoVinculado ? eventoVinculado.id : null;
 
     const rawAuthCode = payload.codigoAutenticacao ?? payload.receiptAuthCode ?? parsed?.authCode ?? '';
     const receiptAuthCode = String(rawAuthCode).trim().slice(0, 120) || null;
@@ -1571,6 +1973,7 @@ async function createExpenseFromMuse({ file, payload = {} } = {}) {
                 amount: created.amount,
                 category: created.category,
                 accountId: created.accountId,
+                eventId: created.eventId ?? null,
                 hasReceipt: Boolean(receiptUrl),
                 source: 'muse-api'
             }
@@ -1685,8 +2088,14 @@ async function updateExpenseFromMuse({ id, payload = {} } = {}) {
         data.expenseDetail = String(payload.detalhe ?? payload.expenseDetail ?? '').trim().slice(0, 80) || null;
     }
 
+    // Atribuir/remover evento: eventoId/eventoCodigo vincula; null ou "" desvincula
+    if (has('eventoId', 'eventId', 'eventoCodigo', 'codigoEvento', 'eventCode')) {
+        const evento = await resolveEventoRef(payload);
+        data.eventId = evento ? evento.id : null;
+    }
+
     if (Object.keys(data).length === 0) {
-        throw httpError(400, 'Nenhum campo editável informado. Envie ao menos um de: descricao, valor, data, categoria, formaPagamento, contaId, detalhe.');
+        throw httpError(400, 'Nenhum campo editável informado. Envie ao menos um de: descricao, valor, data, categoria, formaPagamento, contaId, detalhe, eventoId, eventoCodigo.');
     }
 
     // Anti-duplicidade quando valor/data mudam (ignorando o próprio lançamento)
@@ -1729,14 +2138,16 @@ async function updateExpenseFromMuse({ id, payload = {} } = {}) {
                     description: existing.description,
                     amount: existing.amount,
                     category: existing.category,
-                    accountId: existing.accountId
+                    accountId: existing.accountId,
+                    eventId: existing.eventId ?? null
                 },
                 depois: {
                     date: updated.date,
                     description: updated.description,
                     amount: updated.amount,
                     category: updated.category,
-                    accountId: updated.accountId
+                    accountId: updated.accountId,
+                    eventId: updated.eventId ?? null
                 },
                 source: 'muse-api'
             }
@@ -1768,5 +2179,6 @@ module.exports = {
     getFinanceOptions,
     analyzeReceiptForMuse,
     createExpenseFromMuse,
-    updateExpenseFromMuse
+    updateExpenseFromMuse,
+    createMonitorPaymentFromMuse
 };
