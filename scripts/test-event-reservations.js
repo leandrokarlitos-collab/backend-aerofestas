@@ -698,3 +698,279 @@ test('EventService.checkAvailability com excludeEventId checa conflito real de e
     });
     assert.equal(freeRes.available, true);
 });
+
+// --- TESTES DE BRINQUEDOS ALTERNADOS EM HORÁRIOS ALTERNADOS (PER-ITEM SCHEDULE) ---
+
+test('normalizeItemTimeWindow valida faixas de horário por brinquedo corretamente', () => {
+    assert.deepEqual(R.normalizeItemTimeWindow('', ''), { startTime: null, endTime: null, error: null });
+    assert.deepEqual(R.normalizeItemTimeWindow(null, undefined), { startTime: null, endTime: null, error: null });
+    assert.deepEqual(R.normalizeItemTimeWindow('12:00', '16:00'), { startTime: '12:00', endTime: '16:00', error: null });
+    assert.match(R.normalizeItemTimeWindow('12:00', '').error, /Preencha o início e o término/);
+    assert.match(R.normalizeItemTimeWindow('', '16:00').error, /Preencha o início e o término/);
+    assert.match(R.normalizeItemTimeWindow('16:00', '12:00').error, /após o início/);
+    assert.match(R.normalizeItemTimeWindow('16:00', '16:00').error, /após o início/);
+    assert.match(R.normalizeItemTimeWindow('25:00', '26:00').error, /inválido/);
+});
+
+test('brinquedos alternados no mesmo evento (Touro 12h-16h e Futebol 16h-22h) bloqueiam apenas seus próprios horários', () => {
+    const toys = [
+        { id: 10, name: 'Touro Mecânico', quantity: 1 },
+        { id: 20, name: 'Futebol de Sabão', quantity: 1 },
+        { id: 30, name: 'Cama Elástica', quantity: 1 }
+    ];
+    const alternado = {
+        id: 1001,
+        date: '2026-12-30',
+        startTime: '12:00',
+        endTime: '22:00',
+        items: [
+            { toyId: 10, quantity: 1, startTime: '12:00', endTime: '16:00' },
+            { toyId: 20, quantity: 1, startTime: '16:00', endTime: '22:00' },
+            { toyId: 30, quantity: 1, startTime: null, endTime: null } // herda 12:00–22:00
+        ]
+    };
+
+    const ints = R.localIntervals(alternado);
+    assert.equal(ints.length, 3);
+    assert.deepEqual(ints[0], { start: '2026-12-30T12:00', end: '2026-12-30T16:00', quantities: { 10: 1 } });
+    assert.deepEqual(ints[1], { start: '2026-12-30T12:00', end: '2026-12-30T22:00', quantities: { 30: 1 } });
+    assert.deepEqual(ints[2], { start: '2026-12-30T16:00', end: '2026-12-30T22:00', quantities: { 20: 1 } });
+
+    // Touro ocupado 12h-16h e LIVRE 16h-22h
+    assert.equal(R.reserved(10, request('2026-12-30T12:00', '2026-12-30T16:00'), [alternado]), 1);
+    assert.equal(R.reserved(10, request('2026-12-30T16:00', '2026-12-30T22:00'), [alternado]), 0);
+
+    // Futebol LIVRE 12h-16h e ocupado 16h-22h
+    assert.equal(R.reserved(20, request('2026-12-30T12:00', '2026-12-30T16:00'), [alternado]), 0);
+    assert.equal(R.reserved(20, request('2026-12-30T16:00', '2026-12-30T22:00'), [alternado]), 1);
+
+    // Cama Elástica (sem horário específico) bloqueia continuamente 12h-22h
+    assert.equal(R.reserved(30, request('2026-12-30T14:00', '2026-12-30T18:00'), [alternado]), 1);
+
+    // Outro evento pegando Touro 16h-20h e Futebol 10h-16h NÃO conflita
+    const outroSemConflito = {
+        id: 1002,
+        date: '2026-12-30',
+        startTime: '10:00',
+        endTime: '20:00',
+        items: [
+            { toyId: 20, quantity: 1, startTime: '10:00', endTime: '16:00' },
+            { toyId: 10, quantity: 1, startTime: '16:00', endTime: '20:00' }
+        ]
+    };
+    assert.equal(R.conflict(outroSemConflito, [alternado], toys), null);
+
+    // Outro evento tentando Touro 15h-19h conflita (15h-16h)
+    const outroComConflito = {
+        id: 1003,
+        date: '2026-12-30',
+        startTime: '15:00',
+        endTime: '19:00',
+        items: [{ toyId: 10, quantity: 1 }]
+    };
+    assert.match(R.conflict(outroComConflito, [alternado], toys), /Touro Mecânico/);
+});
+
+test('mesmo brinquedo em dois horários no mesmo evento: permite sem sobreposição e bloqueia com sobreposição', () => {
+    const toys = [{ id: 10, name: 'Touro Mecânico', quantity: 1 }];
+
+    const okTwoTurns = {
+        id: 1010,
+        date: '2026-12-30',
+        startTime: '10:00',
+        endTime: '18:00',
+        items: [
+            { toyId: 10, quantity: 1, startTime: '10:00', endTime: '12:00' },
+            { toyId: 10, quantity: 1, startTime: '16:00', endTime: '18:00' }
+        ]
+    };
+    assert.equal(R.conflict(okTwoTurns, [], toys), null);
+
+    // Em viagem, dois turnos sequenciais no mesmo evento só precisam de 1 unidade embarcada
+    const travelTwoTurns = {
+        ...okTwoTurns,
+        departureAt: '2026-12-30T08:00',
+        availableAt: '2026-12-30T20:00'
+    };
+    assert.equal(R.conflict(travelTwoTurns, [], toys), null);
+    assert.equal(R.reserved(10, request('2026-12-30T13:00', '2026-12-30T15:00'), [travelTwoTurns]), 1);
+
+    // Com sobreposição (12:00-16:00 e 14:00-18:00) e estoque = 1 → auto-conflito bloqueado!
+    const overlappingSelf = {
+        id: 1011,
+        date: '2026-12-30',
+        startTime: '12:00',
+        endTime: '18:00',
+        items: [
+            { toyId: 10, quantity: 1, startTime: '12:00', endTime: '16:00' },
+            { toyId: 10, quantity: 1, startTime: '14:00', endTime: '18:00' }
+        ]
+    };
+    assert.match(R.conflict(overlappingSelf, [], toys), /Estoque insuficiente de Touro Mecânico/);
+});
+
+test('EventService.upsertEvent salva horários por item, deriva envelope e rejeita conflito ou janela inválida', async () => {
+    let createdPayload = null;
+    const otherEvents = [
+        {
+            id: 2001,
+            date: '2026-12-31',
+            startTime: '16:00',
+            endTime: '20:00',
+            items: [{ toyId: 10, quantity: 1 }] // Touro ocupado 16h-20h
+        },
+        {
+            id: 2002,
+            date: '2026-12-31',
+            startTime: '10:00',
+            endTime: '16:00',
+            items: [{ toyId: 20, quantity: 1 }] // Futebol ocupado 10h-16h
+        }
+    ];
+    const inventory = [
+        { id: 10, name: 'Touro Mecânico', quantity: 1 },
+        { id: 20, name: 'Futebol de Sabão', quantity: 1 }
+    ];
+    const service = serviceWith({
+        event: {
+            findUnique: async () => null,
+            findMany: async () => otherEvents,
+            aggregate: async () => ({ _max: { code: 1000 } }),
+            upsert: async ({ create }) => { createdPayload = create; return { ...create, items: create.items.create, externalRentals: [], route: null, assignments: [] }; }
+        },
+        toy: { findMany: async () => inventory }
+    });
+
+    // Touro 12h-16h + Futebol 16h-22h passa SEM conflito contra os dois eventos existentes!
+    await service.upsertEvent({
+        date: '2026-12-31',
+        startTime: null,
+        endTime: null,
+        items: [
+            { id: 10, quantity: 1, price: 600, startTime: '12:00', endTime: '16:00' },
+            { id: 20, quantity: 1, price: 700, startTime: '16:00', endTime: '22:00' }
+        ],
+        subtotal: 1300,
+        price: 1300
+    }, { id: 'admin-1' });
+
+    // Envelope derivado automaticamente: 12:00 a 22:00
+    assert.equal(createdPayload.startTime, '12:00');
+    assert.equal(createdPayload.endTime, '22:00');
+    assert.equal(createdPayload.items.create[0].startTime, '12:00');
+    assert.equal(createdPayload.items.create[0].endTime, '16:00');
+    assert.equal(createdPayload.items.create[1].startTime, '16:00');
+    assert.equal(createdPayload.items.create[1].endTime, '22:00');
+
+    // Se Touro invadir 16h30, deve rejeitar com 409
+    await assert.rejects(
+        service.upsertEvent({
+            date: '2026-12-31',
+            startTime: '12:00',
+            endTime: '22:00',
+            items: [
+                { id: 10, quantity: 1, price: 600, startTime: '12:00', endTime: '16:30' },
+                { id: 20, quantity: 1, price: 700, startTime: '16:00', endTime: '22:00' }
+            ]
+        }, { id: 'admin-1' }),
+        e => e.status === 409 && /Touro Mecânico/.test(e.message)
+    );
+
+    // Horário incompleto no item retorna 400
+    await assert.rejects(
+        service.upsertEvent({
+            date: '2026-12-31',
+            startTime: '12:00',
+            endTime: '22:00',
+            items: [{ id: 10, quantity: 1, price: 600, startTime: '12:00', endTime: '' }]
+        }, { id: 'admin-1' }),
+        e => e.status === 400
+    );
+});
+
+test('EventService.checkAvailability e updatePublicEvent suportam itemSchedules alternados por brinquedo', async () => {
+    const currentEvent = {
+        id: 3000,
+        date: '2027-01-10',
+        endDate: null,
+        startTime: '12:00',
+        endTime: '16:00',
+        timeSlots: null,
+        contractedHours: null,
+        signedAt: null,
+        items: [
+            { id: 1, toyId: 10, quantity: 1, price: 600, startTime: null, endTime: null, toy: { id: 10, name: 'Touro Mecânico' } },
+            { id: 2, toyId: 20, quantity: 1, price: 700, startTime: null, endTime: null, toy: { id: 20, name: 'Futebol de Sabão' } }
+        ]
+    };
+    const otherEvents = [
+        { id: 3001, date: '2027-01-10', startTime: '16:00', endTime: '20:00', eventType: 'event', items: [{ toyId: 10, quantity: 1 }] },
+        { id: 3002, date: '2027-01-10', startTime: '10:00', endTime: '16:00', eventType: 'event', items: [{ toyId: 20, quantity: 1 }] }
+    ];
+    const inventory = [
+        { id: 10, name: 'Touro Mecânico', quantity: 1 },
+        { id: 20, name: 'Futebol de Sabão', quantity: 1 }
+    ];
+
+    let updatedEventData = null;
+    const itemUpdates = [];
+    const service = serviceWith({
+        event: {
+            findUnique: async () => currentEvent,
+            findMany: async () => otherEvents,
+            update: async ({ data }) => { updatedEventData = data; return { ...currentEvent, ...data }; }
+        },
+        eventItem: {
+            update: async ({ where, data }) => { itemUpdates.push({ id: where.id, ...data }); }
+        },
+        toy: { findMany: async () => inventory },
+        pushSubscription: { findMany: async () => [] }
+    });
+
+    // Consulta pública com Touro 12h-16h e Futebol 16h-22h → DISPONÍVEL!
+    const okAvail = await service.checkAvailability({
+        date: '2027-01-10',
+        startTime: '12:00',
+        endTime: '22:00',
+        excludeEventId: 3000,
+        itemSchedules: [
+            { itemId: 1, startTime: '12:00', endTime: '16:00' },
+            { itemId: 2, startTime: '16:00', endTime: '22:00' }
+        ]
+    });
+    assert.equal(okAvail.available, true);
+
+    // Se inverter (Futebol 12h-16h e Touro 16h-22h) → INDISPONÍVEL!
+    const badAvail = await service.checkAvailability({
+        date: '2027-01-10',
+        startTime: '12:00',
+        endTime: '22:00',
+        excludeEventId: 3000,
+        itemSchedules: [
+            { itemId: 1, startTime: '16:00', endTime: '22:00' },
+            { itemId: 2, startTime: '12:00', endTime: '16:00' }
+        ]
+    });
+    assert.equal(badAvail.available, false);
+    assert.equal(badAvail.conflictType, 'stock');
+
+    // updatePublicEvent persiste horários individuais nos EventItems e gera clientChangeNote
+    await service.updatePublicEvent(3000, {
+        clientType: 'PF',
+        clientName: 'Cliente Alternada',
+        date: '2027-01-10',
+        startTime: '12:00',
+        endTime: '22:00',
+        itemSchedules: [
+            { itemId: 1, startTime: '12:00', endTime: '16:00' },
+            { itemId: 2, startTime: '16:00', endTime: '22:00' }
+        ]
+    });
+    assert.equal(updatedEventData.startTime, '12:00');
+    assert.equal(updatedEventData.endTime, '22:00');
+    assert.equal(itemUpdates.length, 2);
+    assert.deepEqual(itemUpdates[0], { id: 1, startTime: '12:00', endTime: '16:00' });
+    assert.deepEqual(itemUpdates[1], { id: 2, startTime: '16:00', endTime: '22:00' });
+    assert.match(updatedEventData.clientChangeNote, /Touro Mecânico \(12:00–16:00\)/);
+    assert.match(updatedEventData.clientChangeNote, /Futebol de Sabão \(16:00–22:00\)/);
+});

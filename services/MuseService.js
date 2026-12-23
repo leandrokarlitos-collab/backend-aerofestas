@@ -201,13 +201,15 @@ function formatMuseEvent(ev, rangeStart = null, rangeEnd = null) {
         brinquedos: (ev.items || []).map(i => ({
             toyId: i.toyId ?? null,
             nome: i.toy?.name || 'Item',
-            quantidade: i.quantity || 1
+            quantidade: i.quantity || 1,
+            ...(i.startTime && i.endTime ? { horaInicio: i.startTime, horaFim: i.endTime } : {})
         })),
         locacoesExternas: (ev.externalRentals || []).map(r => ({
             descricao: r.description,
             quantidade: r.quantity || 1,
             fornecedor: r.supplier || null,
-            custo: Number(r.cost) || 0
+            custo: Number(r.cost) || 0,
+            ...(r.startTime && r.endTime ? { horaInicio: r.startTime, horaFim: r.endTime } : {})
         })),
         equipe: {
             monitoresEscalados: (ev.assignments || []).map(a => ({

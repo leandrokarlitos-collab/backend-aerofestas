@@ -352,15 +352,19 @@ model EventExternalRental {
   quantity    Int      @default(1)
   cost        Float // custo TOTAL pago ao terceiro (despesa no Financeiro)
   price       Float? // valor TOTAL da locação cobrado do cliente no orçamento (null = legado, usa cost)
+  startTime   String? // HH:MM — horário específico opcional deste item (null = usa o horário do evento)
+  endTime     String? // HH:MM — término específico opcional deste item (null = usa o horário do evento)
   createdAt   DateTime @default(now())
 
   @@index([eventId])
 }
 
 model EventItem {
-  id       Int    @id @default(autoincrement())
-  quantity Int
-  price    Float? // Preço específico desta locação
+  id        Int     @id @default(autoincrement())
+  quantity  Int
+  price     Float? // Preço específico desta locação
+  startTime String? // HH:MM — horário específico deste brinquedo (null = usa o horário do evento)
+  endTime   String? // HH:MM — término específico deste brinquedo (null = usa o horário do evento)
 
   eventId Float
   event   Event @relation(fields: [eventId], references: [id])

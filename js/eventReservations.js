@@ -221,6 +221,105 @@
         return h * 60 + m;
     }
 
+    function normalizeItemTimeWindow(rawStart, rawEnd) {
+        const startTime = typeof rawStart === 'string' ? rawStart.trim() : '';
+        const endTime = typeof rawEnd === 'string' ? rawEnd.trim() : '';
+        if (!startTime && !endTime) {
+            return { startTime: null, endTime: null, error: null };
+        }
+        if (!startTime || !endTime) {
+            return {
+                startTime: null,
+                endTime: null,
+                error: 'Preencha o início e o término do horário do brinquedo (ou deixe ambos vazios para usar o horário do evento).'
+            };
+        }
+        if (!TIME_HHMM_RE.test(startTime) || !TIME_HHMM_RE.test(endTime)) {
+            return { startTime: null, endTime: null, error: 'Formato de horário do brinquedo inválido.' };
+        }
+        if (endTime <= startTime) {
+            return {
+                startTime: null,
+                endTime: null,
+                error: `O término do horário do brinquedo (${startTime} às ${endTime}) deve ser após o início.`
+            };
+        }
+        return { startTime, endTime, error: null };
+    }
+
+    function hasCustomItemTime(item) {
+        if (!item) return false;
+        const st = typeof item.startTime === 'string' ? item.startTime.trim() : '';
+        const et = typeof item.endTime === 'string' ? item.endTime.trim() : '';
+        return !!(TIME_HHMM_RE.test(st) && TIME_HHMM_RE.test(et) && et > st);
+    }
+
+    function formatItemTimeWindow(item, style = 'short') {
+        if (!hasCustomItemTime(item)) return '';
+        const st = item.startTime.trim();
+        const et = item.endTime.trim();
+        if (style === 'compact') return `${st}–${et}`;
+        if (style === 'contract') return `das ${st} às ${et}`;
+        return `${st} às ${et}`;
+    }
+
+    function hasEventItemSchedules(e, dateStr = null) {
+        if (!e) return false;
+        const overrides = json(e.dateOverrides, {});
+        const hasDayItems = !!(dateStr && overrides && Array.isArray(overrides[dateStr]?.items));
+        const dayItems = hasDayItems ? overrides[dateStr].items : (e.items || e.toys || []);
+        if (dayItems.some(hasCustomItemTime)) return true;
+        if (!dateStr && overrides && typeof overrides === 'object') {
+            for (const ov of Object.values(overrides)) {
+                if (Array.isArray(ov?.items) && ov.items.some(hasCustomItemTime)) return true;
+            }
+        }
+        const ext = !hasDayItems ? (e.externalRentals || []) : [];
+        return ext.some(hasCustomItemTime);
+    }
+
+    function getDisplayTimeBounds(e, dateStr = null) {
+        if (!e) return { startTime: '', endTime: '', hasItemSchedules: false, allItemsCustom: false };
+        const eff = getEffectiveTimeSlots(e, dateStr);
+        if (eff.isContinuous) {
+            return {
+                startTime: eff.startTime,
+                endTime: eff.endTime,
+                hasItemSchedules: hasEventItemSchedules(e, dateStr),
+                allItemsCustom: false
+            };
+        }
+        const overrides = json(e.dateOverrides, {});
+        const hasDayItems = !!(dateStr && overrides && Array.isArray(overrides[dateStr]?.items));
+        const dayItems = hasDayItems ? overrides[dateStr].items : (e.items || e.toys || []);
+        const ext = !hasDayItems ? (e.externalRentals || []) : [];
+        const allItems = [...dayItems, ...ext];
+        const customItems = allItems.filter(hasCustomItemTime);
+        if (!customItems.length) {
+            return {
+                startTime: eff.startTime,
+                endTime: eff.endTime,
+                hasItemSchedules: false,
+                allItemsCustom: false
+            };
+        }
+        const allItemsCustom = allItems.length > 0 && customItems.length === allItems.length;
+        const starts = customItems.map(i => i.startTime.trim());
+        const ends = customItems.map(i => i.endTime.trim());
+        if (!allItemsCustom) {
+            if (eff.startTime) starts.push(eff.startTime);
+            if (eff.endTime) ends.push(eff.endTime);
+        }
+        starts.sort();
+        ends.sort();
+        return {
+            startTime: starts[0] || eff.startTime || '',
+            endTime: ends[ends.length - 1] || eff.endTime || '',
+            hasItemSchedules: true,
+            allItemsCustom
+        };
+    }
+
     function computeSlotsDurationMinutes(slotsOrEvent) {
         const slots = Array.isArray(slotsOrEvent)
             ? slotsOrEvent
@@ -233,6 +332,47 @@
                 total += et - st;
             }
         }
+        return total;
+    }
+
+    function computeEventActiveDurationMinutes(e) {
+        if (!e) return 0;
+        if (!hasEventItemSchedules(e)) return computeSlotsDurationMinutes(e);
+        const eff = getEffectiveTimeSlots(e);
+        const allItems = [...(e.items || e.toys || []), ...(e.externalRentals || [])];
+        const ranges = [];
+        let needsEventSlots = false;
+        for (const item of allItems) {
+            if (hasCustomItemTime(item)) {
+                const st = toMinutesHHMM(item.startTime);
+                const et = toMinutesHHMM(item.endTime);
+                if (st !== null && et !== null && et > st) ranges.push([st, et]);
+            } else {
+                needsEventSlots = true;
+            }
+        }
+        if (needsEventSlots || ranges.length === 0) {
+            for (const s of eff.slots) {
+                const st = toMinutesHHMM(s && s.startTime);
+                const et = toMinutesHHMM(s && s.endTime);
+                if (st !== null && et !== null && et > st) ranges.push([st, et]);
+            }
+        }
+        if (!ranges.length) return 0;
+        ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+        let total = 0;
+        let [curS, curE] = ranges[0];
+        for (let i = 1; i < ranges.length; i++) {
+            const [s, en] = ranges[i];
+            if (s <= curE) {
+                if (en > curE) curE = en;
+            } else {
+                total += curE - curS;
+                curS = s;
+                curE = en;
+            }
+        }
+        total += curE - curS;
         return total;
     }
 
@@ -265,51 +405,96 @@
         return map;
     }, {});
 
+    function buildDayIntervals(day, defaultStart, defaultEnd, dayItems, extRentals) {
+        const list = Array.isArray(dayItems) ? dayItems : [];
+        const ext = Array.isArray(extRentals) ? extRentals : [];
+        const byWindow = new Map();
+        const addToWindow = (start, end, toyId, qty) => {
+            const key = `${start}|${end}`;
+            let entry = byWindow.get(key);
+            if (!entry) {
+                entry = { start, end, quantities: {} };
+                byWindow.set(key, entry);
+            }
+            if (toyId !== undefined && toyId !== null && toyId !== '') {
+                entry.quantities[toyId] = (entry.quantities[toyId] || 0) + qty;
+            }
+        };
+
+        for (const item of list) {
+            const id = item.toyId || item.toy?.id || item.id;
+            const qty = Number(item.quantity || 1);
+            if (hasCustomItemTime(item)) {
+                addToWindow(`${day}T${item.startTime.trim()}`, `${day}T${item.endTime.trim()}`, id, qty);
+            } else {
+                addToWindow(`${day}T${defaultStart}`, `${day}T${defaultEnd}`, id, qty);
+            }
+        }
+
+        for (const r of ext) {
+            if (hasCustomItemTime(r)) {
+                addToWindow(`${day}T${r.startTime.trim()}`, `${day}T${r.endTime.trim()}`, null, 0);
+            }
+        }
+
+        if (byWindow.size === 0) {
+            return [{ start: `${day}T${defaultStart}`, end: `${day}T${defaultEnd}`, quantities: {} }];
+        }
+
+        return Array.from(byWindow.values())
+            .sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end));
+    }
+
     function localIntervals(e) {
         if (!active(e) || !e.date) return [];
         const overrides = json(e.dateOverrides, {});
         const excluded = json(e.excludedDates, []);
         const base = e.items || e.toys || [];
+        const extBase = e.externalRentals || [];
         const activeDays = days(e.date, e.endDate || e.date).filter(d => !excluded.includes(d));
+        const out = [];
         if (isContinuousMultiDay(e) && activeDays.length >= 2) {
-            return activeDays.map((day, idx) => {
+            activeDays.forEach((day, idx) => {
                 const o = overrides[day];
                 const hasOvTime = !!(o && ((Array.isArray(o.timeSlots) && o.timeSlots.length > 0) || o.startTime || o.endTime));
-                let start, end;
+                let defaultStart, defaultEnd;
                 if (hasOvTime) {
                     const eff = getEffectiveTimeSlots(e, day);
-                    start = `${day}T${eff.startTime || '00:00'}`;
-                    end = `${day}T${eff.endTime || '24:00'}`;
+                    defaultStart = eff.startTime || '00:00';
+                    defaultEnd = eff.endTime || '24:00';
                 } else {
-                    start = idx === 0 ? `${day}T${e.startTime || '00:00'}` : `${day}T00:00`;
-                    end = idx === activeDays.length - 1 ? `${day}T${e.endTime || '24:00'}` : `${day}T24:00`;
+                    defaultStart = idx === 0 ? (e.startTime || '00:00') : '00:00';
+                    defaultEnd = idx === activeDays.length - 1 ? (e.endTime || '24:00') : '24:00';
                 }
-                return {
-                    start,
-                    end,
-                    quantities: quantities(o?.items || base)
-                };
+                const hasOvItems = !!(o && Array.isArray(o.items));
+                for (const interval of buildDayIntervals(day, defaultStart, defaultEnd, hasOvItems ? o.items : base, hasOvItems ? [] : extBase)) {
+                    out.push(interval);
+                }
             });
+            return out;
         }
-        return activeDays.map(day => {
+        for (const day of activeDays) {
+            const o = overrides[day];
             const eff = getEffectiveTimeSlots(e, day);
-            return {
-                start: `${day}T${eff.startTime || '00:00'}`,
-                end: `${day}T${eff.endTime || '24:00'}`,
-                quantities: quantities(overrides[day]?.items || base)
-            };
-        });
+            const hasOvItems = !!(o && Array.isArray(o.items));
+            for (const interval of buildDayIntervals(day, eff.startTime || '00:00', eff.endTime || '24:00', hasOvItems ? o.items : base, hasOvItems ? [] : extBase)) {
+                out.push(interval);
+            }
+        }
+        return out;
     }
 
     function eventPeakQuantities(e) {
         if (!active(e) || !e.date) return {};
-        const overrides = json(e.dateOverrides, {});
-        const excluded = json(e.excludedDates, []);
-        const base = e.items || e.toys || [];
-        const qty = quantities(base);
-        for (const day of days(e.date, e.endDate || e.date).filter(d => !excluded.includes(d))) {
-            const dayQty = quantities(overrides[day]?.items || base);
-            for (const id in dayQty) qty[id] = Math.max(qty[id] || 0, dayQty[id]);
+        const local = localIntervals(e);
+        const ids = new Set();
+        for (const li of local) {
+            for (const id in li.quantities) ids.add(id);
+        }
+        const qty = {};
+        for (const id of ids) {
+            const peak = peakFromIntervalList(id, null, local);
+            if (peak > 0) qty[id] = peak;
         }
         return qty;
     }
@@ -415,8 +600,14 @@
         const day = { start: date + 'T00:00', end: date + 'T24:00' };
         const normal = localIntervals(e);
         if (!normal.length) return false;
-        return overlap(day, { start: e.departureAt, end: normal[0].start }) && e.departureAt < normal[0].start ||
-            overlap(day, { start: normal[normal.length - 1].end, end: e.availableAt }) && normal[normal.length - 1].end < e.availableAt;
+        let minStart = normal[0].start;
+        let maxEnd = normal[0].end;
+        for (const i of normal) {
+            if (i.start < minStart) minStart = i.start;
+            if (i.end > maxEnd) maxEnd = i.end;
+        }
+        return (overlap(day, { start: e.departureAt, end: minStart }) && e.departureAt < minStart) ||
+            (overlap(day, { start: maxEnd, end: e.availableAt }) && maxEnd < e.availableAt);
     }
 
     // Indica se uma rota (ou evento em rota/deslocamento) abrange o dia civil informado (saída..liberação inclusive)
@@ -440,10 +631,13 @@
             const sameRoute = (others || []).filter(o => active(o) && o.routeId != null && String(o.routeId) === routeKey);
             const external = (others || []).filter(o => !active(o) || o.routeId == null || String(o.routeId) !== routeKey);
 
-            // 1. Dentro da mesma rota, paradas em horários simultâneos não podem ultrapassar o estoque
-            for (const req of localIntervals(event)) for (const id in req.quantities) {
+            // 1. Dentro da mesma rota, paradas (e itens do próprio evento) em horários simultâneos não podem ultrapassar o estoque
+            const selfLocal = localIntervals(event);
+            const sameRouteIntervals = effectiveIntervals(sameRoute, event.routeId);
+            const combinedIntra = [...selfLocal, ...sameRouteIntervals];
+            for (const req of selfLocal) for (const id in req.quantities) {
                 const toy = toys.find(t => String(t.id) === id);
-                if (toy && req.quantities[id] + reserved(id, req, sameRoute, { routeId: event.routeId }) > toy.quantity) {
+                if (toy && peakFromIntervalList(id, req, combinedIntra) > toy.quantity) {
                     return `Estoque insuficiente de ${toy.name} entre paradas simultâneas da mesma rota (${req.start.replace('T', ' ')} a ${req.end.replace('T', ' ')}).`;
                 }
             }
@@ -458,9 +652,12 @@
             return null;
         }
 
-        for (const request of intervals(event)) for (const id in request.quantities) {
+        const selfIntervals = intervals(event);
+        const otherIntervals = effectiveIntervals(others, null);
+        const combined = [...selfIntervals, ...otherIntervals];
+        for (const request of selfIntervals) for (const id in request.quantities) {
             const toy = toys.find(t => String(t.id) === id);
-            if (toy && request.quantities[id] + reserved(id, request, others) > toy.quantity) {
+            if (toy && peakFromIntervalList(id, request, combined) > toy.quantity) {
                 return `Estoque insuficiente de ${toy.name} no período reservado (${request.start.replace('T', ' ')} a ${request.end.replace('T', ' ')}). Verifique os eventos e deslocamentos da Agenda.`;
             }
         }
@@ -472,6 +669,8 @@
         validate, travelOn, reserved, conflict, overlap, days,
         parseTimeSlots, normalizeTimeSlots, getEffectiveTimeSlots, formatTimeSlots,
         isContinuousTimeSlotsValue, isContinuousMultiDay,
-        computeSlotsDurationMinutes, formatDurationPT
+        computeSlotsDurationMinutes, computeEventActiveDurationMinutes, formatDurationPT,
+        normalizeItemTimeWindow, hasCustomItemTime, formatItemTimeWindow,
+        hasEventItemSchedules, getDisplayTimeBounds
     };
 });

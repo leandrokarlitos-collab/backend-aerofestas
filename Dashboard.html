@@ -1157,9 +1157,26 @@
                 if (slots.length > 1) {
                     return slots.map(s => compact ? `${s.startTime || ''}–${s.endTime || ''}` : `${s.startTime || ''} - ${s.endTime || ''}`).join(' · ');
                 }
-                if (!ev.startTime && !ev.endTime) return '';
-                if (compact) return ev.startTime || '';
-                return `${ev.startTime || ''}${ev.endTime && ev.endTime !== ev.startTime ? ' - ' + ev.endTime : ''}`;
+                const allItems = [...(ev.items || []), ...(ev.externalRentals || [])];
+                const customTimes = allItems.filter(i => i && i.startTime && i.endTime);
+                let st = ev.startTime || '';
+                let et = ev.endTime || '';
+                if (customTimes.length > 0) {
+                    const allCustom = allItems.length > 0 && customTimes.length === allItems.length;
+                    const starts = customTimes.map(i => i.startTime);
+                    const ends = customTimes.map(i => i.endTime);
+                    if (!allCustom) {
+                        if (st) starts.push(st);
+                        if (et) ends.push(et);
+                    }
+                    starts.sort();
+                    ends.sort();
+                    st = starts[0] || st;
+                    et = ends[ends.length - 1] || et;
+                }
+                if (!st && !et) return '';
+                if (compact) return st || '';
+                return `${st}${et && et !== st ? ' - ' + et : ''}`;
             }
 
             function setEventKpi(nextEvent) {

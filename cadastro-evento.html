@@ -326,6 +326,16 @@
             <!-- Status da disponibilidade -->
             <div id="availability-status" class="mb-3 hidden"></div>
 
+            <!-- Toggle: horários alternados por brinquedo -->
+            <div id="per-item-times-toggle-wrap" class="hidden mb-2 flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-indigo-50/70 border border-indigo-100">
+                <label class="flex items-center gap-2 cursor-pointer select-none">
+                    <input type="checkbox" id="per-item-times-toggle" class="w-4 h-4 accent-indigo-600 shrink-0">
+                    <span class="text-xs font-semibold text-indigo-800"><i class="fa-solid fa-clock mr-1 text-indigo-500"></i>Horários alternados por brinquedo</span>
+                </label>
+                <span class="text-[10px] text-indigo-500 hidden sm:inline">Ex.: 12h–16h e 16h–22h</span>
+            </div>
+            <p id="item-times-error" class="hidden text-xs font-semibold text-red-600 mb-2"></p>
+
             <!-- Itens -->
             <div class="space-y-2 mb-3" id="event-items"></div>
 
@@ -661,6 +671,8 @@
             originalEnd: null,
             originalSlots: [],   // blocos de horário combinados pela equipe (escalonado ou único)
             originalContinuous: false,
+            originalItemSchedulesSig: '',
+            perItemTimesEnabled: false,
             hadOriginalTime: false,
             contractedHours: null,
             dayTimeOverrides: null, // overrides de horário por dia (multi-dia), somente leitura para o contrato
@@ -968,11 +980,106 @@
             return `${h}h${String(min).padStart(2, '0')}`;
         }
 
+        function validateItemTimeWindow(rawStart, rawEnd) {
+            const startTime = typeof rawStart === 'string' ? rawStart.trim() : '';
+            const endTime = typeof rawEnd === 'string' ? rawEnd.trim() : '';
+            if (!startTime && !endTime) return { startTime: null, endTime: null, error: null };
+            if (!startTime || !endTime) {
+                return { startTime: null, endTime: null, error: 'Preencha o início e o término do horário do brinquedo (ou deixe ambos vazios).' };
+            }
+            if (!TIME_HHMM_RE.test(startTime) || !TIME_HHMM_RE.test(endTime)) {
+                return { startTime: null, endTime: null, error: 'Formato de horário do brinquedo inválido.' };
+            }
+            if (endTime <= startTime) {
+                return { startTime: null, endTime: null, error: `O término do horário do brinquedo (${startTime} às ${endTime}) deve ser após o início.` };
+            }
+            return { startTime, endTime, error: null };
+        }
+
+        function allClientItems() {
+            return [...state.originalItems, ...state.extraItems];
+        }
+
+        function itemSchedulesSignature(items) {
+            return (items || [])
+                .map((it, idx) => `${it.itemId ?? ('x' + idx)}:${it.id ?? ''}:${(it.startTime || '').trim()}-${(it.endTime || '').trim()}`)
+                .join('|');
+        }
+
+        function validateAllClientItemTimes() {
+            const list = allClientItems();
+            let customCount = 0;
+            const starts = [];
+            const ends = [];
+            for (const it of list) {
+                const res = validateItemTimeWindow(it.startTime, it.endTime);
+                if (res.error) {
+                    return { error: `${it.nome}: ${res.error}`, hasAnyCustom: customCount > 0, allCustom: false, minStart: null, maxEnd: null };
+                }
+                if (res.startTime && res.endTime) {
+                    customCount++;
+                    starts.push(res.startTime);
+                    ends.push(res.endTime);
+                }
+            }
+            starts.sort();
+            ends.sort();
+            return {
+                error: null,
+                hasAnyCustom: customCount > 0,
+                allCustom: list.length > 0 && customCount === list.length,
+                minStart: starts[0] || null,
+                maxEnd: ends[ends.length - 1] || null
+            };
+        }
+
+        function computeEffectiveClientDurationMinutes(slots) {
+            const list = allClientItems();
+            const customItems = list.filter(it => validateItemTimeWindow(it.startTime, it.endTime).startTime);
+            if (!customItems.length) return computeClientDurationMinutes(slots);
+            const ranges = [];
+            let needsEventSlots = false;
+            for (const it of list) {
+                const win = validateItemTimeWindow(it.startTime, it.endTime);
+                if (win.startTime && win.endTime) {
+                    const st = toMinutesHHMM(win.startTime);
+                    const et = toMinutesHHMM(win.endTime);
+                    if (st !== null && et !== null && et > st) ranges.push([st, et]);
+                } else {
+                    needsEventSlots = true;
+                }
+            }
+            if (needsEventSlots || !ranges.length) {
+                for (const s of (slots || [])) {
+                    const st = toMinutesHHMM(s && s.startTime);
+                    const et = toMinutesHHMM(s && s.endTime);
+                    if (st !== null && et !== null && et > st) ranges.push([st, et]);
+                }
+            }
+            if (!ranges.length) return 0;
+            ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+            let total = 0;
+            let [curS, curE] = ranges[0];
+            for (let i = 1; i < ranges.length; i++) {
+                const [s, e] = ranges[i];
+                if (s <= curE) {
+                    if (e > curE) curE = e;
+                } else {
+                    total += curE - curS;
+                    curS = s;
+                    curE = e;
+                }
+            }
+            return total + (curE - curS);
+        }
+
         function getDurationViolation() {
             if (!(Number(state.contractedHours) > 0) || isContinuousSchedule()) return null;
             const parsed = readClientTimeSlots();
-            if (parsed.error || !parsed.slots.length) return null;
-            const chosenMin = computeClientDurationMinutes(parsed.slots);
+            const itemCheck = validateAllClientItemTimes();
+            if (parsed.error || itemCheck.error) return null;
+            if (!parsed.slots.length && !itemCheck.hasAnyCustom) return null;
+            const chosenMin = computeEffectiveClientDurationMinutes(parsed.slots);
             const limitMin = Math.round(Number(state.contractedHours) * 60);
             if (chosenMin <= limitMin) return null;
             return {
@@ -1178,6 +1285,17 @@
         function onScheduleChanged() {
             refreshMultiDayUI();
             refreshClientStaggeredUI();
+            const itemCheck = validateAllClientItemTimes();
+            const itemErrEl = $('item-times-error');
+            if (itemErrEl) {
+                if (itemCheck.error) {
+                    itemErrEl.textContent = itemCheck.error;
+                    itemErrEl.classList.remove('hidden');
+                } else {
+                    itemErrEl.textContent = '';
+                    itemErrEl.classList.add('hidden');
+                }
+            }
             renderContractedDurationBadge();
             renderDurationExceededAlert();
             renderScheduleChangeWarning();
@@ -1242,13 +1360,24 @@
             const startTime = parsedTimes.startTime || $('event-start').value || NAO_DECLARADO;
             const endTime = parsedTimes.endTime || $('event-end').value || NAO_DECLARADO;
             const staggeredText = isStaggered ? formatSlotsContract(slots) : '';
+            const itemCheck = validateAllClientItemTimes();
+            const hasPerItemTimes = !itemCheck.error && itemCheck.hasAnyCustom;
+            const effectiveStart = (hasPerItemTimes && itemCheck.allCustom && itemCheck.minStart)
+                ? itemCheck.minStart
+                : (hasPerItemTimes && itemCheck.minStart && startTime !== NAO_DECLARADO && itemCheck.minStart < startTime ? itemCheck.minStart : startTime);
+            const effectiveEnd = (hasPerItemTimes && itemCheck.allCustom && itemCheck.maxEnd)
+                ? itemCheck.maxEnd
+                : (hasPerItemTimes && itemCheck.maxEnd && endTime !== NAO_DECLARADO && itemCheck.maxEnd > endTime ? itemCheck.maxEnd : endTime);
+            const perItemClauseNote = hasPerItemTimes
+                ? ', com funcionamento alternado por equipamento conforme horários discriminados na Cláusula Segunda'
+                : '';
 
             // O valor do contrato é o que a equipe fechou para o período combinado. Se o
             // cliente mudou o período aqui no link, o preço NÃO acompanha — então a cláusula
             // do valor precisa dizer isso, senão o documento assinado fica contraditório.
             const diasContratados = state.originalActiveDays || 1;
             const periodoAlterado = start !== state.originalDate || (end || null) !== state.originalEndDate;
-            const horarioAlterado = slotsSignature(slots) !== slotsSignature(state.originalSlots);
+            const horarioAlterado = slotsSignature(slots) !== slotsSignature(state.originalSlots) || itemTimesChanged();
             const ressalvaValor = periodoAlterado
                 ? ` O valor acima corresponde ao período originalmente contratado (${String(diasContratados).padStart(2, '0')} dia(s), a partir de ${formatDateShort(state.originalDate)}). Como o período foi alterado pela CONTRATANTE neste cadastro, o valor final fica sujeito a revisão e confirmação pela CONTRATADA antes da execução dos serviços.`
                 : '';
@@ -1259,15 +1388,15 @@
                     return {
                         isMultiDay: false,
                         ressalvaValor,
-                        objeto: `A ser realizado no dia ${data}, em horários escalonados (${staggeredText}), no local do evento.`,
-                        prazo: `O presente contrato será por prazo determinado de 01 (um) dia, isto é, em ${data}, em horários escalonados (${staggeredText}), ou seja, somente durante o período de realização do evento.`
+                        objeto: `A ser realizado no dia ${data}, em horários escalonados (${staggeredText})${perItemClauseNote}, no local do evento.`,
+                        prazo: `O presente contrato será por prazo determinado de 01 (um) dia, isto é, em ${data}, em horários escalonados (${staggeredText})${perItemClauseNote}, ou seja, somente durante o período de realização do evento.`
                     };
                 }
                 return {
                     isMultiDay: false,
                     ressalvaValor,
-                    objeto: `A ser realizado no dia ${data}, com início previsto para às ${startTime} e término às ${endTime}, no local do evento.`,
-                    prazo: `O presente contrato será por prazo determinado de 01 (um) dia, isto é, em ${data}, com início às ${startTime} e término às ${endTime}, ou seja, somente durante o período de realização do evento.`
+                    objeto: `A ser realizado no dia ${data}, com início previsto para às ${effectiveStart} e término às ${effectiveEnd}${perItemClauseNote}, no local do evento.`,
+                    prazo: `O presente contrato será por prazo determinado de 01 (um) dia, isto é, em ${data}, com início às ${effectiveStart} e término às ${effectiveEnd}${perItemClauseNote}, ou seja, somente durante o período de realização do evento.`
                 };
             }
 
@@ -1310,16 +1439,16 @@
                 return {
                     isMultiDay: true,
                     ressalvaValor,
-                    objeto: `A ser realizado no período de ${periodo}, totalizando ${String(n).padStart(2, '0')} (${numeroPorExtenso(n)}) dias de evento${contiguo ? '' : `, nas seguintes datas: ${listaDias}`}, em horários escalonados (${staggeredText}) em cada dia, no local do evento.`,
-                    prazo: `O presente contrato será por prazo determinado de ${String(n).padStart(2, '0')} (${numeroPorExtenso(n)}) dias, isto é, ${contiguo ? `de ${periodo}` : `nas datas de ${listaDias}`}, em horários escalonados (${staggeredText}) em cada dia, ou seja, somente durante o período de realização do evento.`
+                    objeto: `A ser realizado no período de ${periodo}, totalizando ${String(n).padStart(2, '0')} (${numeroPorExtenso(n)}) dias de evento${contiguo ? '' : `, nas seguintes datas: ${listaDias}`}, em horários escalonados (${staggeredText}) em cada dia${perItemClauseNote}, no local do evento.`,
+                    prazo: `O presente contrato será por prazo determinado de ${String(n).padStart(2, '0')} (${numeroPorExtenso(n)}) dias, isto é, ${contiguo ? `de ${periodo}` : `nas datas de ${listaDias}`}, em horários escalonados (${staggeredText}) em cada dia${perItemClauseNote}, ou seja, somente durante o período de realização do evento.`
                 };
             }
 
             return {
                 isMultiDay: true,
                 ressalvaValor,
-                objeto: `A ser realizado no período de ${periodo}, totalizando ${String(n).padStart(2, '0')} (${numeroPorExtenso(n)}) dias de evento${contiguo ? '' : `, nas seguintes datas: ${listaDias}`}, com início previsto para às ${startTime} e término às ${endTime} em cada dia, no local do evento.`,
-                prazo: `O presente contrato será por prazo determinado de ${String(n).padStart(2, '0')} (${numeroPorExtenso(n)}) dias, isto é, ${contiguo ? `de ${periodo}` : `nas datas de ${listaDias}`}, com início às ${startTime} e término às ${endTime} em cada dia, ou seja, somente durante o período de realização do evento.`
+                objeto: `A ser realizado no período de ${periodo}, totalizando ${String(n).padStart(2, '0')} (${numeroPorExtenso(n)}) dias de evento${contiguo ? '' : `, nas seguintes datas: ${listaDias}`}, com início previsto para às ${effectiveStart} e término às ${effectiveEnd} em cada dia${perItemClauseNote}, no local do evento.`,
+                prazo: `O presente contrato será por prazo determinado de ${String(n).padStart(2, '0')} (${numeroPorExtenso(n)}) dias, isto é, ${contiguo ? `de ${periodo}` : `nas datas de ${listaDias}`}, com início às ${effectiveStart} e término às ${effectiveEnd} em cada dia${perItemClauseNote}, ou seja, somente durante o período de realização do evento.`
             };
         }
 
@@ -1493,8 +1622,14 @@
                 $('event-start')?.focus();
                 return false;
             }
+            const itemCheck = validateAllClientItemTimes();
+            if (itemCheck.error) {
+                alert(itemCheck.error);
+                $('item-times-error')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                return false;
+            }
             if (Number(state.contractedHours) > 0 && !isContinuousSchedule()) {
-                if (!parsedTimes.slots.length) {
+                if (!parsedTimes.slots.length && !itemCheck.hasAnyCustom) {
                     alert('Escolha o horário de início e término do seu evento.');
                     $('event-start')?.focus();
                     return false;
@@ -1546,10 +1681,15 @@
             });
             const periodo = contractPeriodTexts();
 
-            // Itens (originais + extras)
+            // Itens (originais + extras), incluindo horário individual quando houver
+            const formatItemForContract = (i, extra) => {
+                const win = validateItemTimeWindow(i.startTime, i.endTime);
+                const timeSuffix = (win.startTime && win.endTime) ? ` (das ${win.startTime} às ${win.endTime})` : '';
+                return `${i.quantidade} ${i.nome}${timeSuffix}${extra ? ' (a confirmar)' : ''}`;
+            };
             const allItems = [
-                ...state.originalItems.map(i => `${i.quantidade} ${i.nome}`),
-                ...state.extraItems.map(i => `${i.quantidade} ${i.nome} (a confirmar)`)
+                ...state.originalItems.map(i => formatItemForContract(i, false)),
+                ...state.extraItems.map(i => formatItemForContract(i, true))
             ];
             const itemsList = allItems.length ? allItems.join(', ') : NAO_DECLARADO;
 
@@ -1612,9 +1752,14 @@
 
             const contratada = `${nd(company.name).toUpperCase()}, pessoa jurídica de direito privado, inscrita no CNPJ/MF sob nº ${nd(company.cnpj)}, situada à ${nd(company.address)}, neste ato representada por ${nd(company.repName)}, inscrito(a) sob o CPF nº ${nd(company.repDoc)}, doravante denominada CONTRATADA.`;
 
+            const formatItemForPdf = (i, extra) => {
+                const win = validateItemTimeWindow(i.startTime, i.endTime);
+                const timeSuffix = (win.startTime && win.endTime) ? ` (das ${win.startTime} às ${win.endTime})` : '';
+                return `${i.quantidade} ${i.nome}${timeSuffix}${extra ? ' (a confirmar)' : ''}`;
+            };
             const allItems = [
-                ...state.originalItems.map(i => `${i.quantidade} ${i.nome}`),
-                ...state.extraItems.map(i => `${i.quantidade} ${i.nome} (a confirmar)`)
+                ...state.originalItems.map(i => formatItemForPdf(i, false)),
+                ...state.extraItems.map(i => formatItemForPdf(i, true))
             ];
             const itemsList = allItems.length ? allItems.join(', ') : NAO_DECLARADO;
 
@@ -2064,57 +2209,142 @@
         }
 
         // ===== Renderização dos itens =====
+        function syncEnvelopeFromClientItems() {
+            const check = validateAllClientItemTimes();
+            const extraWrap = $('event-extra-time-slots');
+            const hasExtraSlots = extraWrap && extraWrap.querySelectorAll('.client-extra-slot-row').length > 0;
+            if (!check.error && check.allCustom && check.minStart && check.maxEnd && !isContinuousSchedule() && !hasExtraSlots) {
+                $('event-start').value = check.minStart;
+                $('event-end').value = check.maxEnd;
+            }
+        }
+
         function renderItems() {
             const container = $('event-items');
+            const totalItems = state.originalItems.length + state.extraItems.length;
+            const hasAnyItemTime = allClientItems().some(it => (it.startTime || '').trim() || (it.endTime || '').trim());
+            const toggleWrap = $('per-item-times-toggle-wrap');
+            const toggleCb = $('per-item-times-toggle');
+            if (toggleWrap) {
+                toggleWrap.classList.toggle('hidden', totalItems < 2 && !hasAnyItemTime && !state.perItemTimesEnabled);
+            }
+            if (toggleCb) {
+                toggleCb.checked = !!state.perItemTimesEnabled;
+            }
+
+            const renderItemTimeRow = (it, kind, idx) => {
+                const st = (it.startTime || '').trim();
+                const et = (it.endTime || '').trim();
+                if (!state.perItemTimesEnabled) {
+                    if (st && et) {
+                        return `<p class="text-[11px] font-bold text-indigo-700 mt-0.5"><i class="fa-solid fa-clock mr-1"></i>${escapeHtml(st)} às ${escapeHtml(et)}</p>`;
+                    }
+                    return '';
+                }
+                return `
+                    <div class="mt-2 pt-2 border-t border-indigo-100/80 flex items-center gap-1.5 flex-wrap">
+                        <span class="text-[10px] font-bold uppercase tracking-wide text-indigo-600"><i class="fa-solid fa-clock mr-0.5"></i>Horário:</span>
+                        <input type="time" data-kind="${kind}" data-idx="${idx}" data-field="startTime" value="${escapeHtml(st)}"
+                            class="item-time-input form-input px-2 py-1 rounded-md bg-white text-xs font-semibold" style="min-height: 36px" aria-label="Início de ${escapeHtml(it.nome)}">
+                        <span class="text-gray-400 text-xs">–</span>
+                        <input type="time" data-kind="${kind}" data-idx="${idx}" data-field="endTime" value="${escapeHtml(et)}"
+                            class="item-time-input form-input px-2 py-1 rounded-md bg-white text-xs font-semibold" style="min-height: 36px" aria-label="Término de ${escapeHtml(it.nome)}">
+                        ${(st || et) ? `<button type="button" data-kind="${kind}" data-idx="${idx}" class="clear-item-time-btn text-[11px] text-gray-400 hover:text-red-500 px-1.5 py-1" title="Usar horário geral do evento"><i class="fa-solid fa-xmark"></i></button>` : `<span class="text-[10px] text-gray-400">padrão do evento</span>`}
+                    </div>
+                `;
+            };
+
             const rows = [];
             state.originalItems.forEach((it, idx) => {
                 const unit = Number(it.precoUnitario || 0);
                 const sub = unit * (it.quantidade || 1);
                 rows.push(`
-                    <div class="item-row">
-                        <i class="fa-solid fa-puzzle-piece text-indigo-400"></i>
-                        <div class="flex-1 min-w-0">
-                            <p class="font-semibold text-gray-800 text-sm truncate">${it.nome}</p>
-                            <p class="text-xs text-gray-500">${formatCurrency(unit)} × ${it.quantidade}</p>
+                    <div class="item-row flex-col !items-stretch">
+                        <div class="flex items-center gap-2">
+                            <i class="fa-solid fa-puzzle-piece text-indigo-400"></i>
+                            <div class="flex-1 min-w-0">
+                                <p class="font-semibold text-gray-800 text-sm truncate">${escapeHtml(it.nome)}</p>
+                                <p class="text-xs text-gray-500">${formatCurrency(unit)} × ${it.quantidade}</p>
+                            </div>
+                            <span class="font-bold text-gray-800 text-sm tabular-nums whitespace-nowrap">${formatCurrency(sub)}</span>
                         </div>
-                        <span class="font-bold text-gray-800 text-sm tabular-nums whitespace-nowrap">${formatCurrency(sub)}</span>
+                        ${renderItemTimeRow(it, 'orig', idx)}
                     </div>
                 `);
             });
             state.extraItems.forEach((it, idx) => {
                 rows.push(`
-                    <div class="item-row added-by-client">
-                        <i class="fa-solid fa-puzzle-piece text-amber-500"></i>
-                        <div class="flex-1 min-w-0">
-                            <div class="flex items-center gap-1.5 flex-wrap">
-                                <p class="font-semibold text-gray-800 text-sm truncate">${it.nome}</p>
-                                <span class="status-pill status-pending"><i class="fa-solid fa-clock"></i> Novo</span>
+                    <div class="item-row added-by-client flex-col !items-stretch">
+                        <div class="flex items-center gap-2">
+                            <i class="fa-solid fa-puzzle-piece text-amber-500"></i>
+                            <div class="flex-1 min-w-0">
+                                <div class="flex items-center gap-1.5 flex-wrap">
+                                    <p class="font-semibold text-gray-800 text-sm truncate">${escapeHtml(it.nome)}</p>
+                                    <span class="status-pill status-pending"><i class="fa-solid fa-clock"></i> Novo</span>
+                                </div>
+                                <p class="text-xs text-amber-700 font-semibold mt-0.5">
+                                    <i class="fa-solid fa-comments mr-1"></i> Falar com representante
+                                </p>
                             </div>
-                            <p class="text-xs text-amber-700 font-semibold mt-0.5">
-                                <i class="fa-solid fa-comments mr-1"></i> Falar com representante
-                            </p>
+                            <div class="flex items-center gap-1 shrink-0">
+                                <span class="text-xs text-gray-500">x${it.quantidade}</span>
+                                <button type="button" class="remove-extra-btn w-7 h-7 rounded-full bg-white/70 hover:bg-red-100 flex items-center justify-center text-red-500" data-idx="${idx}" aria-label="Remover">
+                                    <i class="fa-solid fa-times text-xs"></i>
+                                </button>
+                            </div>
                         </div>
-                        <div class="flex items-center gap-1 shrink-0">
-                            <span class="text-xs text-gray-500">x${it.quantidade}</span>
-                            <button type="button" class="remove-extra-btn w-7 h-7 rounded-full bg-white/70 hover:bg-red-100 flex items-center justify-center text-red-500" data-idx="${idx}" aria-label="Remover">
-                                <i class="fa-solid fa-times text-xs"></i>
-                            </button>
-                        </div>
+                        ${renderItemTimeRow(it, 'extra', idx)}
                     </div>
                 `);
             });
             container.innerHTML = rows.join('');
+            container.querySelectorAll('.item-time-input').forEach(inp => {
+                const apply = () => {
+                    const arr = inp.dataset.kind === 'extra' ? state.extraItems : state.originalItems;
+                    const idx = parseInt(inp.dataset.idx, 10);
+                    if (!arr[idx]) return;
+                    arr[idx][inp.dataset.field] = inp.value ? inp.value.trim() : null;
+                    syncEnvelopeFromClientItems();
+                    onScheduleChanged();
+                    if (typeof markDirty === 'function') markDirty();
+                };
+                inp.addEventListener('change', apply);
+                inp.addEventListener('input', apply);
+            });
+            container.querySelectorAll('.clear-item-time-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const arr = btn.dataset.kind === 'extra' ? state.extraItems : state.originalItems;
+                    const idx = parseInt(btn.dataset.idx, 10);
+                    if (!arr[idx]) return;
+                    arr[idx].startTime = null;
+                    arr[idx].endTime = null;
+                    renderItems();
+                    onScheduleChanged();
+                    if (typeof markDirty === 'function') markDirty();
+                });
+            });
             container.querySelectorAll('.remove-extra-btn').forEach(btn => {
                 btn.addEventListener('click', e => {
                     const i = parseInt(e.currentTarget.dataset.idx);
                     state.extraItems.splice(i, 1);
                     renderItems();
                     renderTotals();
-                    if (typeof debouncedCheck === 'function') debouncedCheck();
+                    onScheduleChanged();
                     if (typeof markDirty === 'function') markDirty();
                 });
             });
         }
+
+        $('per-item-times-toggle')?.addEventListener('change', e => {
+            state.perItemTimesEnabled = !!e.target.checked;
+            if (!state.perItemTimesEnabled) {
+                state.originalItems.forEach(it => { it.startTime = null; it.endTime = null; });
+                state.extraItems.forEach(it => { it.startTime = null; it.endTime = null; });
+            }
+            renderItems();
+            onScheduleChanged();
+            if (typeof markDirty === 'function') markDirty();
+        });
 
         function renderTotals() {
             const totals = $('event-totals');
@@ -2203,7 +2433,7 @@
                 row.addEventListener('click', () => {
                     const id = parseFloat(row.dataset.toyId);
                     const name = row.dataset.toyName;
-                    state.extraItems.push({ id, nome: name, quantidade: 1 });
+                    state.extraItems.push({ id, nome: name, quantidade: 1, startTime: null, endTime: null });
                     renderItems();
                     renderTotals();
                     closeToyModal();
@@ -2236,7 +2466,7 @@
             if (mode === 'unchanged') {
                 el.innerHTML = `<div class="status-pill status-ok"><i class="fa-solid fa-check"></i> Data e horário disponíveis</div>`;
             } else if (mode === 'available_open') {
-                const dur = computeClientDurationMinutes(readClientTimeSlots().slots);
+                const dur = computeEffectiveClientDurationMinutes(readClientTimeSlots().slots);
                 const durTxt = dur > 0 ? ` (${formatDurationPT(dur)})` : '';
                 el.innerHTML = `<div class="status-pill status-ok"><i class="fa-solid fa-check"></i> Horário disponível${durTxt}</div>`;
             } else if (mode === 'choose_time') {
@@ -2264,8 +2494,12 @@
             return slotsSignature(parsed.slots) !== slotsSignature(state.originalSlots)
                 || !!parsed.isContinuous !== !!state.originalContinuous;
         }
+        function itemTimesChanged() {
+            return itemSchedulesSignature(state.originalItems) !== state.originalItemSchedulesSig
+                || state.extraItems.some(it => (it.startTime || '').trim() || (it.endTime || '').trim());
+        }
         function dateTimeChanged() {
-            return dateChanged() || timesChanged();
+            return dateChanged() || timesChanged() || itemTimesChanged();
         }
 
         // ===== Aviso de alteração de data/horário =====
@@ -2290,6 +2524,13 @@
                 const nowFmt = formatSlotsShort(readClientTimeSlots().slots);
                 if (beforeFmt && nowFmt) partes.push(`Horário: <strong>${beforeFmt}</strong> → <strong>${nowFmt}</strong>`);
                 else partes.push('Você alterou o horário');
+            }
+            if (itemTimesChanged()) {
+                const customTxt = allClientItems()
+                    .filter(it => validateItemTimeWindow(it.startTime, it.endTime).startTime)
+                    .map(it => `${escapeHtml(it.nome)} (${escapeHtml(it.startTime)}–${escapeHtml(it.endTime)})`)
+                    .join(', ');
+                partes.push(customTxt ? `Horários por brinquedo: <strong>${customTxt}</strong>` : 'Você alterou os horários por brinquedo');
             }
             $('schedule-change-detail').innerHTML = `${partes.join(' · ')}. Fale com o vendedor para confirmar a disponibilidade${currentEndDate() ? ' e o valor dos dias a mais' : ''}.`;
 
@@ -2359,6 +2600,7 @@
             const date = $('event-date').value;
             const endDate = currentEndDate();
             const parsedTimes = readClientTimeSlots();
+            const itemCheck = validateAllClientItemTimes();
             if (!date) { state.availability = null; setAvailabilityStatus('hidden'); return; }
             if (parsedTimes.error) {
                 state.availability = { available: false, reason: parsedTimes.error };
@@ -2366,9 +2608,15 @@
                 setAvailabilityStatus('unavailable');
                 return;
             }
+            if (itemCheck.error) {
+                state.availability = { available: false, reason: itemCheck.error };
+                window.__lastAvailabilityReason = itemCheck.error;
+                setAvailabilityStatus('unavailable');
+                return;
+            }
             const start = parsedTimes.startTime || '';
             const end = parsedTimes.endTime || '';
-            if (!state.hadOriginalTime && (!start || !end)) {
+            if (!state.hadOriginalTime && !start && !end && !itemCheck.hasAnyCustom) {
                 state.availability = null;
                 setAvailabilityStatus('choose_time');
                 return;
@@ -2388,8 +2636,21 @@
                 if (end) url.searchParams.set('endTime', end);
                 if (parsedTimes.timeSlots) url.searchParams.set('timeSlots', parsedTimes.timeSlots);
                 if (eventId) url.searchParams.set('excludeId', eventId);
+                if (state.perItemTimesEnabled || itemTimesChanged() || itemCheck.hasAnyCustom) {
+                    url.searchParams.set('itemSchedules', JSON.stringify(state.originalItems.map(i => ({
+                        itemId: i.itemId,
+                        id: i.id,
+                        startTime: i.startTime || null,
+                        endTime: i.endTime || null
+                    }))));
+                }
                 if (state.extraItems.length > 0) {
-                    url.searchParams.set('extraItems', JSON.stringify(state.extraItems.map(i => ({ id: i.id, quantity: i.quantidade || 1 }))));
+                    url.searchParams.set('extraItems', JSON.stringify(state.extraItems.map(i => ({
+                        id: i.id,
+                        quantity: i.quantidade || 1,
+                        startTime: i.startTime || null,
+                        endTime: i.endTime || null
+                    }))));
                 }
                 const res = await fetch(url);
                 const json = await res.json();
@@ -2477,11 +2738,27 @@
                 // Itens
                 const items = ev.items || [];
                 state.originalItems = items.filter(i => !i.adicionadoPeloCliente).map(i => ({
-                    id: i.id, nome: i.nome, quantidade: i.quantidade, precoUnitario: i.precoUnitario
+                    itemId: i.itemId ?? null,
+                    id: i.id,
+                    nome: i.nome,
+                    quantidade: i.quantidade,
+                    precoUnitario: i.precoUnitario,
+                    startTime: i.startTime || null,
+                    endTime: i.endTime || null
                 }));
                 state.extraItems = items.filter(i => i.adicionadoPeloCliente).map(i => ({
-                    id: i.id, nome: i.nome, quantidade: i.quantidade
+                    itemId: i.itemId ?? null,
+                    id: i.id,
+                    nome: i.nome,
+                    quantidade: i.quantidade,
+                    startTime: i.startTime || null,
+                    endTime: i.endTime || null
                 }));
+                state.originalItemSchedulesSig = itemSchedulesSignature(state.originalItems);
+                state.perItemTimesEnabled = items.some(i => !!(i.startTime && i.endTime));
+                if (state.perItemTimesEnabled) {
+                    state.hadOriginalTime = true;
+                }
                 state.subtotal = ev.subtotal != null ? ev.subtotal : (state.originalItems.reduce((s, i) => s + (Number(i.precoUnitario || 0) * (i.quantidade || 1)), 0));
                 state.discountType = ev.discountType;
                 state.discountValue = ev.discountValue;
@@ -2731,15 +3008,21 @@
                 return;
             }
 
-            // Valida horários (inclusive escalonados e duração contratada)
+            // Valida horários (inclusive escalonados, por brinquedo e duração contratada)
             const parsedSubmitTimes = readClientTimeSlots();
             if (parsedSubmitTimes.error) {
                 alert(parsedSubmitTimes.error);
                 $('event-start')?.focus();
                 return;
             }
+            const submitItemCheck = validateAllClientItemTimes();
+            if (submitItemCheck.error) {
+                alert(submitItemCheck.error);
+                $('item-times-error')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                return;
+            }
             if (Number(state.contractedHours) > 0 && !isContinuousSchedule()) {
-                if (!parsedSubmitTimes.slots.length) {
+                if (!parsedSubmitTimes.slots.length && !submitItemCheck.hasAnyCustom) {
                     alert('Escolha o horário de início e término do seu evento.');
                     $('event-start')?.focus();
                     return;
@@ -2798,14 +3081,29 @@
                 isBirthday: !$('birthday-section').classList.contains('hidden'),
                 birthdayPersonName: $('bday-nome').value.trim() || null,
                 birthdayPersonDob: $('bday-data').value || null,
-                // Data/horário (suporta horários escalonados)
+                // Data/horário (suporta horários escalonados e horários alternados por brinquedo)
                 date: $('event-date').value || null,
                 endDate: currentEndDate() || null,
                 startTime: parsedSubmitTimes.startTime,
                 endTime: parsedSubmitTimes.endTime,
                 timeSlots: parsedSubmitTimes.timeSlots,
+                ...(state.perItemTimesEnabled || itemTimesChanged() || submitItemCheck.hasAnyCustom
+                    ? {
+                        itemSchedules: state.originalItems.map(it => ({
+                            itemId: it.itemId,
+                            id: it.id,
+                            startTime: it.startTime || null,
+                            endTime: it.endTime || null
+                        }))
+                    }
+                    : {}),
                 // Brinquedos extras
-                newItems: state.extraItems.map(it => ({ id: it.id, quantity: it.quantidade })),
+                newItems: state.extraItems.map(it => ({
+                    id: it.id,
+                    quantity: it.quantidade,
+                    startTime: it.startTime || null,
+                    endTime: it.endTime || null
+                })),
                 // Assinatura (backend só registra se ainda não houver)
                 signed: !!state.signed
             };

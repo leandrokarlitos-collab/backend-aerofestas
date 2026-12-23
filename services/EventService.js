@@ -99,6 +99,28 @@ function normalizeDateOverridesField(value) {
                 delete entry.timeSlots;
             }
         }
+        if (Array.isArray(entry.items)) {
+            entry.items = entry.items.map(it => {
+                if (!it || typeof it !== 'object') return it;
+                const rawStart = it.startTime !== undefined ? it.startTime : it.horaInicio;
+                const rawEnd = it.endTime !== undefined ? it.endTime : it.horaFim;
+                const win = reservations.normalizeItemTimeWindow(rawStart, rawEnd);
+                if (win.error) {
+                    const err = new Error(`Dia ${isoToBR(iso)}: ${win.error}`);
+                    err.status = 400;
+                    throw err;
+                }
+                const nextItem = { ...it };
+                if (win.startTime && win.endTime) {
+                    nextItem.startTime = win.startTime;
+                    nextItem.endTime = win.endTime;
+                } else {
+                    delete nextItem.startTime;
+                    delete nextItem.endTime;
+                }
+                return nextItem;
+            });
+        }
         cleaned[iso] = entry;
     }
     return Object.keys(cleaned).length ? JSON.stringify(cleaned) : null;
@@ -127,6 +149,12 @@ function extractPublicDayTimeOverrides(rawOverrides) {
     return Object.keys(out).length ? out : null;
 }
 
+function itemScheduleSignature(items) {
+    return (items || [])
+        .map(it => `${it.id ?? ''}:${it.toyId ?? ''}:${it.startTime || ''}-${it.endTime || ''}`)
+        .join('|');
+}
+
 // Compara o que o vendedor combinou com o que o cliente enviou pelo link público.
 // Retorna null quando nada de data/horário mudou; senão, o texto do pedido de alteração.
 function describeScheduleChange(before, next) {
@@ -140,6 +168,15 @@ function describeScheduleChange(before, next) {
     const wasOpenHours = Number(before.contractedHours) > 0 && !before.startTime && !before.endTime;
     if (beforeTimes !== nextTimes && !(wasOpenHours && beforeRange === nextRange)) {
         parts.push(`Horário: ${beforeTimes} → ${nextTimes}`);
+    }
+
+    if (Array.isArray(next.items) && itemScheduleSignature(before.items) !== itemScheduleSignature(next.items)) {
+        const customSummaries = next.items
+            .filter(it => reservations.hasCustomItemTime(it))
+            .map(it => `${it.toy?.name || it.nome || 'Brinquedo'} (${it.startTime}–${it.endTime})`);
+        parts.push(customSummaries.length
+            ? `Horários por brinquedo: ${customSummaries.join(', ')}`
+            : 'Horários por brinquedo alterados para o horário geral do evento');
     }
 
     if (!parts.length) return null;
@@ -205,29 +242,98 @@ function safeAudit(payload) {
 }
 
 function normalizeItems(rawItems) {
-    return (rawItems || [])
-        .map(item => ({
+    const out = [];
+    for (const item of (rawItems || [])) {
+        if (!item) continue;
+        const toyId = item.id ? parseFloat(item.id) : (item.toyId ? parseFloat(item.toyId) : null);
+        if (toyId === null || Number.isNaN(toyId)) continue;
+        const rawStart = item.startTime !== undefined ? item.startTime : item.horaInicio;
+        const rawEnd = item.endTime !== undefined ? item.endTime : item.horaFim;
+        const win = reservations.normalizeItemTimeWindow(rawStart, rawEnd);
+        if (win.error) {
+            const err = new Error(win.error);
+            err.status = 400;
+            throw err;
+        }
+        out.push({
             quantity: parseInt(item.quantity) || 1,
             price: toFloatOr(item.price, toFloatOr(item.valor, 0)),
-            toyId: item.id ? parseFloat(item.id) : (item.toyId ? parseFloat(item.toyId) : null)
-        }))
-        .filter(i => i.toyId !== null);
+            toyId,
+            startTime: win.startTime,
+            endTime: win.endTime
+        });
+    }
+    return out;
 }
 
 function normalizeExternalRentals(rawList) {
-    return (rawList || [])
-        .map(r => {
-            const cost = toFloatOr(r.cost, 0);
-            const parsedPrice = toFloatOrNull(r.price);
-            return {
-                description: String(r.description || '').trim(),
-                supplier: r.supplier ? String(r.supplier).trim() : null,
-                quantity: parseInt(r.quantity) || 1,
-                cost,
-                price: parsedPrice !== null && parsedPrice >= 0 ? parsedPrice : cost
-            };
-        })
-        .filter(r => r.description.length > 0 && r.cost >= 0);
+    const out = [];
+    for (const r of (rawList || [])) {
+        if (!r) continue;
+        const description = String(r.description || '').trim();
+        const cost = toFloatOr(r.cost, 0);
+        if (!description.length || cost < 0) continue;
+        const rawStart = r.startTime !== undefined ? r.startTime : r.horaInicio;
+        const rawEnd = r.endTime !== undefined ? r.endTime : r.horaFim;
+        const win = reservations.normalizeItemTimeWindow(rawStart, rawEnd);
+        if (win.error) {
+            const err = new Error(win.error);
+            err.status = 400;
+            throw err;
+        }
+        const parsedPrice = toFloatOrNull(r.price);
+        out.push({
+            description,
+            supplier: r.supplier ? String(r.supplier).trim() : null,
+            quantity: parseInt(r.quantity) || 1,
+            cost,
+            price: parsedPrice !== null && parsedPrice >= 0 ? parsedPrice : cost,
+            startTime: win.startTime,
+            endTime: win.endTime
+        });
+    }
+    return out;
+}
+
+function applyPublicItemSchedules(existingItems, rawSchedules) {
+    if (!Array.isArray(rawSchedules)) {
+        return { items: (existingItems || []).map(i => ({ ...i })), changedUpdates: [] };
+    }
+    const itemsCopy = (existingItems || []).map(i => ({ ...i }));
+    const changedUpdates = [];
+    const seenIdx = new Set();
+
+    for (const entry of rawSchedules) {
+        if (!entry || typeof entry !== 'object') continue;
+        const rawStart = entry.startTime !== undefined ? entry.startTime : entry.horaInicio;
+        const rawEnd = entry.endTime !== undefined ? entry.endTime : entry.horaFim;
+        const win = reservations.normalizeItemTimeWindow(rawStart, rawEnd);
+        if (win.error) {
+            const err = new Error(win.error);
+            err.status = 400;
+            throw err;
+        }
+        let idx = -1;
+        if (entry.itemId != null && entry.itemId !== '') {
+            idx = itemsCopy.findIndex((it, i) => !seenIdx.has(i) && Number(it.id) === Number(entry.itemId));
+        }
+        if (idx === -1 && (entry.toyId != null || entry.id != null)) {
+            const targetToyId = Number(entry.toyId ?? entry.id);
+            idx = itemsCopy.findIndex((it, i) => !seenIdx.has(i) && Number(it.toyId) === targetToyId);
+        }
+        if (idx === -1) continue;
+        seenIdx.add(idx);
+        const cur = itemsCopy[idx];
+        const prevStart = cur.startTime || null;
+        const prevEnd = cur.endTime || null;
+        cur.startTime = win.startTime;
+        cur.endTime = win.endTime;
+        if (prevStart !== win.startTime || prevEnd !== win.endTime) {
+            changedUpdates.push({ id: cur.id, startTime: win.startTime, endTime: win.endTime });
+        }
+    }
+
+    return { items: itemsCopy, changedUpdates };
 }
 
 function buildEventFields(evt, userId) {
@@ -435,6 +541,20 @@ async function upsertEvent(evt, user) {
     // apagaria os brinquedos e as locações do evento e devolveria erro sem regravar nada.
     const fields = buildEventFields(evt, user.id);
 
+    // Quando todos os itens têm horário próprio (e não é modo contínuo multi-dia nem escalonado),
+    // sincroniza o envelope [menor início, maior término] do evento para consistência na agenda, O.S. e contrato.
+    const allEventItems = [...items, ...externalRentals];
+    const allItemsHaveCustomTime = allEventItems.length > 0 && allEventItems.every(it => reservations.hasCustomItemTime(it));
+    const isContinuousMode = reservations.isContinuousTimeSlotsValue(fields.timeSlots);
+    const hasStaggeredSlots = reservations.parseTimeSlots(fields.timeSlots).length > 1;
+    if (fields.eventType !== 'meeting' && !isContinuousMode && !hasStaggeredSlots && allItemsHaveCustomTime) {
+        const bounds = reservations.getDisplayTimeBounds({ items, externalRentals });
+        if (bounds.startTime && bounds.endTime) {
+            fields.startTime = bounds.startTime;
+            fields.endTime = bounds.endTime;
+        }
+    }
+
     let targetRoute = null;
     let routeWindowUpdated = false;
     const creatingNewRoute = evt.eventType !== 'meeting' && evt.newRoute && typeof evt.newRoute === 'object';
@@ -470,7 +590,8 @@ async function upsertEvent(evt, user) {
         routeId: creatingNewRoute ? null : effectiveRouteId,
         departureAt: fields.departureAt,
         availableAt: fields.availableAt,
-        items
+        items,
+        externalRentals
     };
     const travelError = reservations.validate(proposed);
     if (travelError) { const err = new Error(travelError); err.status = 400; throw err; }
@@ -725,10 +846,13 @@ async function getPublicEvent(id) {
             repDoc: event.company.repDoc
         } : null,
         items: event.items.map(i => ({
+            itemId: i.id,
             id: i.toyId,
             nome: i.toy?.name || 'Item',
             quantidade: i.quantity,
             precoUnitario: i.price,
+            startTime: i.startTime || null,
+            endTime: i.endTime || null,
             adicionadoPeloCliente: i.price === null || i.price === undefined
         })),
         subtotal: event.subtotal,
@@ -811,7 +935,7 @@ async function updatePublicEvent(id, d, meta = {}) {
     // Estado atual — precisa vir antes para validar a faixa de datas e detectar
     // o que o cliente mudou em relação ao que o vendedor combinou.
     const before = await prisma.event.findUnique({
-        where: { id: eventId }, include: { items: true }
+        where: { id: eventId }, include: { items: { include: { toy: true } } }
     });
     if (!before) {
         const err = new Error('Evento não encontrado');
@@ -859,24 +983,44 @@ async function updatePublicEvent(id, d, meta = {}) {
         updateData.excludedDates = pruneExcludedDates(before.excludedDates, nextDate, nextEndDate);
     }
 
-    const effStart = updateData.startTime !== undefined ? updateData.startTime : before.startTime;
-    const effEnd = updateData.endTime !== undefined ? updateData.endTime : before.endTime;
+    const { items: updatedExistingItems, changedUpdates: itemScheduleUpdates } = applyPublicItemSchedules(before.items, d.itemSchedules);
+    const normalizedNewItems = normalizeItems(d.newItems);
+    const combinedItems = [...updatedExistingItems, ...normalizedNewItems];
+
+    const effStartRaw = updateData.startTime !== undefined ? updateData.startTime : before.startTime;
+    const effEndRaw = updateData.endTime !== undefined ? updateData.endTime : before.endTime;
     const effSlots = updateData.timeSlots !== undefined ? updateData.timeSlots : before.timeSlots;
+
+    const allCombinedCustom = combinedItems.length > 0 && combinedItems.every(it => reservations.hasCustomItemTime(it));
+    let effStart = effStartRaw;
+    let effEnd = effEndRaw;
+    if (allCombinedCustom && !reservations.isContinuousTimeSlotsValue(effSlots) && reservations.parseTimeSlots(effSlots).length <= 1) {
+        const bounds = reservations.getDisplayTimeBounds({ items: combinedItems });
+        if (bounds.startTime && bounds.endTime) {
+            effStart = bounds.startTime;
+            effEnd = bounds.endTime;
+            updateData.startTime = effStart;
+            updateData.endTime = effEnd;
+        }
+    }
+
     const nextSchedule = {
         date: nextDate,
         endDate: nextEndDate,
         startTime: effStart,
         endTime: effEnd,
-        timeSlots: effSlots
+        timeSlots: effSlots,
+        items: combinedItems
     };
 
     if (Number(before.contractedHours) > 0 && !reservations.isContinuousMultiDay(nextSchedule)) {
-        if (!effStart || !effEnd) {
+        const hasAnyItemTime = combinedItems.some(it => reservations.hasCustomItemTime(it));
+        if (!effStart && !effEnd && !hasAnyItemTime) {
             const err = new Error('Escolha o horário de início e término do seu evento.');
             err.status = 400;
             throw err;
         }
-        const chosenMin = reservations.computeSlotsDurationMinutes(nextSchedule);
+        const chosenMin = reservations.computeEventActiveDurationMinutes(nextSchedule);
         const limitMin = Math.round(Number(before.contractedHours) * 60);
         if (chosenMin > limitMin) {
             const err = new Error(
@@ -891,7 +1035,7 @@ async function updatePublicEvent(id, d, meta = {}) {
     const changeNote = describeScheduleChange(before, nextSchedule);
     if (changeNote) updateData.clientChangeNote = changeNote;
 
-    const proposed = { ...before, ...updateData, items: [...before.items, ...normalizeItems(d.newItems)] };
+    const proposed = { ...before, ...updateData, items: combinedItems };
     const travelError = reservations.validate(proposed);
     if (travelError) { const err = new Error(travelError + ' Entre em contato com a equipe para ajustar o deslocamento.'); err.status = 400; throw err; }
     const [otherEvents, inventory] = await Promise.all([
@@ -912,16 +1056,27 @@ async function updatePublicEvent(id, d, meta = {}) {
 
     const updated = await prisma.event.update({ where: { id: eventId }, data: updateData });
 
+    // Atualiza horários individuais de itens existentes (quando alterados pelo cliente no link).
+    if (itemScheduleUpdates.length > 0 && typeof prisma.eventItem?.update === 'function') {
+        for (const upd of itemScheduleUpdates) {
+            if (upd.id == null) continue;
+            await prisma.eventItem.update({
+                where: { id: upd.id },
+                data: { startTime: upd.startTime, endTime: upd.endTime }
+            });
+        }
+    }
+
     // Brinquedos extras pedidos pelo cliente (sem preço — admin define depois).
-    if (Array.isArray(d.newItems) && d.newItems.length > 0) {
-        const items = d.newItems
-            .map(it => ({
-                eventId,
-                toyId: it.id ? parseFloat(it.id) : null,
-                quantity: parseInt(it.quantity) || 1,
-                price: null
-            }))
-            .filter(it => it.toyId !== null);
+    if (normalizedNewItems.length > 0) {
+        const items = normalizedNewItems.map(it => ({
+            eventId,
+            toyId: it.toyId,
+            quantity: it.quantity,
+            price: null,
+            startTime: it.startTime,
+            endTime: it.endTime
+        }));
         if (items.length > 0) {
             await prisma.eventItem.createMany({ data: items });
         }
@@ -1009,7 +1164,7 @@ async function listPublicToys() {
 // Verifica se há conflito com outro evento em QUALQUER dia do período pedido.
 // Retorna { available: boolean, reason?: string, conflictDates?: string[] } — nunca confirma
 // de forma definitiva, apenas indica se *aparenta* estar livre.
-async function checkAvailability({ date, endDate, startTime, endTime, timeSlots, excludeEventId, extraItems }) {
+async function checkAvailability({ date, endDate, startTime, endTime, timeSlots, excludeEventId, extraItems, itemSchedules }) {
     if (!date) return { available: false, reason: 'Data obrigatória' };
 
     const isMultiDay = !!(date && endDate && endDate > date);
@@ -1051,7 +1206,7 @@ async function checkAvailability({ date, endDate, startTime, endTime, timeSlots,
         select: {
             id: true, date: true, endDate: true, excludedDates: true,
             startTime: true, endTime: true, timeSlots: true, eventType: true, departureAt: true, availableAt: true, dateOverrides: true, paymentStatus: true,
-            ...(excludeEventId ? { routeId: true, items: { select: { toyId: true, quantity: true } } } : {})
+            ...(excludeEventId ? { routeId: true, items: { select: { toyId: true, quantity: true, startTime: true, endTime: true } } } : {})
         }
     });
 
@@ -1061,20 +1216,35 @@ async function checkAvailability({ date, endDate, startTime, endTime, timeSlots,
             include: { items: true }
         });
         if (currentEvent) {
-            const combinedItems = [...(currentEvent.items || []), ...normalizeItems(extraItems)];
+            let combinedItems;
+            try {
+                const { items: scheduledExisting } = applyPublicItemSchedules(currentEvent.items || [], itemSchedules);
+                combinedItems = [...scheduledExisting, ...normalizeItems(extraItems)];
+            } catch (err) {
+                return { available: false, reason: err.message };
+            }
             if (combinedItems.length > 0) {
                 const inventory = await prisma.toy.findMany({ select: { id: true, name: true, quantity: true } });
                 const nextEnd = endDate || null;
                 const nextExcluded = (currentEvent.excludedDates && (date !== currentEvent.date || nextEnd !== currentEvent.endDate))
                     ? pruneExcludedDates(currentEvent.excludedDates, date, nextEnd)
                     : currentEvent.excludedDates;
+                let proposedStart = effStart || null;
+                let proposedEnd = effEnd || null;
+                if (!isContinuous && combinedItems.every(it => reservations.hasCustomItemTime(it))) {
+                    const bounds = reservations.getDisplayTimeBounds({ items: combinedItems });
+                    if (bounds.startTime && bounds.endTime) {
+                        proposedStart = bounds.startTime;
+                        proposedEnd = bounds.endTime;
+                    }
+                }
                 const proposed = {
                     ...currentEvent,
                     date,
                     endDate: nextEnd,
                     excludedDates: nextExcluded,
-                    startTime: effStart || null,
-                    endTime: effEnd || null,
+                    startTime: proposedStart,
+                    endTime: proposedEnd,
                     timeSlots: isContinuous ? JSON.stringify({ mode: 'continuous' }) : (norm?.timeSlots ?? null),
                     items: combinedItems
                 };

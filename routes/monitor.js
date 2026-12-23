@@ -32,7 +32,14 @@ router.get('/events', async (req, res) => {
 
         const escalas = await prisma.eventAssignment.findMany({
             where: { monitorId },
-            include: { event: true }
+            include: {
+                event: {
+                    include: {
+                        items: { include: { toy: { select: { name: true } } } },
+                        externalRentals: true
+                    }
+                }
+            }
         });
 
         const eventos = escalas
@@ -42,6 +49,26 @@ router.get('/events', async (req, res) => {
                 const ev = a.event;
                 const souMotorista = a.papel === 'motorista';
                 const temGeo = ev.eventLat != null && ev.eventLng != null;
+                const itensHorarios = souMotorista
+                    ? [
+                        ...(ev.items || [])
+                            .filter(i => i.startTime && i.endTime)
+                            .map(i => ({
+                                nome: i.toy?.name || 'Brinquedo',
+                                quantidade: i.quantity || 1,
+                                startTime: i.startTime,
+                                endTime: i.endTime
+                            })),
+                        ...(ev.externalRentals || [])
+                            .filter(r => r.startTime && r.endTime)
+                            .map(r => ({
+                                nome: r.description || 'Equipamento',
+                                quantidade: r.quantity || 1,
+                                startTime: r.startTime,
+                                endTime: r.endTime
+                            }))
+                    ].sort((x, y) => x.startTime.localeCompare(y.startTime) || x.endTime.localeCompare(y.endTime))
+                    : [];
                 // Regra: o DESTINO (endereço/mapa/horário do evento) só é exposto ao MOTORISTA.
                 // O monitor comum vê apenas o horário de chegada no galpão — não precisa saber
                 // o local (evita cálculo errado de antecedência); o local fica p/ controle interno.
@@ -58,6 +85,7 @@ router.get('/events', async (req, res) => {
                     startTime: souMotorista ? ev.startTime : null,
                     endTime: souMotorista ? ev.endTime : null,
                     timeSlots: souMotorista ? ev.timeSlots : null,
+                    itensHorarios: souMotorista ? itensHorarios : [],
                     titulo: souMotorista ? (ev.clientName || 'Evento') : null,
                     endereco: souMotorista ? montarEndereco(ev) : null,
                     eventLat: souMotorista ? ev.eventLat : null,

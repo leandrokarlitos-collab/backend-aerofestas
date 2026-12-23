@@ -10,7 +10,7 @@
 
     // Mantida em sincronia com CACHE_NAME de sw.js (embarcada no JS para refletir
     // exatamente a versão carregada no navegador/cache do usuário).
-    var APP_VERSION = 'v3.32.6';
+    var APP_VERSION = 'v3.32.7';
     window.AERO_VERSION = APP_VERSION;
 
     function triggerManualUpdate(btnEl) {
