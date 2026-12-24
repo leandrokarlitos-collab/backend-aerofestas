@@ -3312,13 +3312,14 @@
             <!-- Etapa 1: Configuração -->
             <div id="link-cadastro-config">
                 <div class="flex justify-between items-center mb-4">
-                    <h2 class="text-xl font-bold text-gray-900"><i class="fas fa-link mr-2 text-amber-500"></i>Link de Cadastro</h2>
+                    <h2 id="link-cadastro-title" class="text-xl font-bold text-gray-900"><i class="fas fa-link mr-2 text-amber-500"></i>Link de Cadastro</h2>
                     <button id="close-link-cadastro-btn" class="text-gray-500 hover:text-gray-700 text-xl"><i class="fas fa-times"></i></button>
                 </div>
-                <p class="text-sm text-gray-500 mb-4">Pré-preencha o que já sabe — o cliente completa o restante.</p>
+                <p id="link-cadastro-subtitle" class="text-sm text-gray-500 mb-3">Pré-preencha o que já sabe — o cliente completa o restante.</p>
+                <div id="link-cadastro-edit-banner" class="hidden mb-3 px-3 py-2 rounded-lg text-xs font-medium bg-indigo-50 border border-indigo-200 text-indigo-800"></div>
                 <div class="mb-3">
-                    <label class="block text-sm font-medium text-gray-700 mb-1">Data do Evento</label>
-                    <input type="text" id="link-cadastro-date" class="form-input w-full px-3 py-2 rounded-md bg-gray-100" readonly>
+                    <label for="link-cadastro-date" class="block text-sm font-medium text-gray-700 mb-1">Data do Evento</label>
+                    <input type="date" id="link-cadastro-date" class="form-input w-full px-3 py-2 rounded-md">
                     <label class="flex items-center gap-2 mt-2 cursor-pointer select-none">
                         <input type="checkbox" id="link-cadastro-multiday" class="w-4 h-4 accent-amber-500">
                         <span class="text-sm text-gray-700">Evento de vários dias</span>
@@ -3575,8 +3576,8 @@
                             <i class="fas fa-check text-white text-lg"></i>
                         </div>
                         <div>
-                            <h2 class="text-xl font-bold text-gray-900 leading-tight">Convite pronto!</h2>
-                            <p class="text-sm text-gray-500">Envie ao cliente com um toque.</p>
+                            <h2 id="link-share-title" class="text-xl font-bold text-gray-900 leading-tight">Convite pronto!</h2>
+                            <p id="link-share-subtitle" class="text-sm text-gray-500">Envie ao cliente com um toque.</p>
                         </div>
                     </div>
                     <button id="close-link-share-btn" class="text-gray-400 hover:text-gray-600 text-xl"><i class="fas fa-times"></i></button>
@@ -3610,8 +3611,11 @@
                 <button id="link-share-btn" class="w-full px-4 py-3 mb-2 rounded-xl bg-gradient-to-r from-green-500 to-emerald-500 hover:from-green-600 hover:to-emerald-600 text-white font-bold text-base shadow-lg shadow-emerald-500/20 transition-all flex items-center justify-center gap-2">
                     <i class="fab fa-whatsapp text-xl"></i> Enviar convite pelo WhatsApp
                 </button>
-                <button id="link-copy-btn" class="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-gray-600 hover:bg-gray-50 font-semibold text-sm transition-colors flex items-center justify-center gap-2">
+                <button id="link-copy-btn" class="w-full px-4 py-2.5 mb-2 rounded-xl border border-gray-200 text-gray-600 hover:bg-gray-50 font-semibold text-sm transition-colors flex items-center justify-center gap-2">
                     <i class="fas fa-copy"></i> Copiar link
+                </button>
+                <button type="button" id="link-edit-existing-btn" class="w-full px-4 py-2.5 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-semibold text-sm transition-colors flex items-center justify-center gap-2">
+                    <i class="fas fa-pen-to-square"></i> Editar dados do link
                 </button>
             </div>
         </div>
@@ -5092,7 +5096,15 @@
              * @param {number} step - O número da etapa a ser validada.
              * @returns {boolean} - True se a etapa for válida, False caso contrário.
              */
+            const isEditingPendingClientLink = () => {
+                const rawId = document.getElementById('event-id')?.value;
+                if (!rawId) return false;
+                const ev = events.find(x => x.id === parseInt(rawId, 10));
+                return !!(ev && (ev.status === 'pendente_cadastro' || ev.status === 'cadastro_em_andamento'));
+            };
+
             const validateStep = (step) => {
+                const pendingLink = isEditingPendingClientLink();
                 if (step === 1) {
                     if (!document.getElementById('municipality-status').value) {
                         showToast('Informe se o evento é de prefeitura.', true);
@@ -5126,18 +5138,20 @@
                             return false;
                         }
                     }
-                    const clientType = document.querySelector('input[name="client-type"]:checked').value;
-                    if (clientType === 'PF') {
-                        const clientName = document.getElementById('client-name').value.trim();
-                        if (!clientName) {
-                            showToast('O Nome do Cliente (PF) é obrigatório.', true);
-                            return false;
-                        }
-                    } else { // PJ
-                        const companyName = document.getElementById('pj-company-name').value.trim();
-                        if (!companyName) {
-                            showToast('O Nome da Empresa (PJ) é obrigatório.', true);
-                            return false;
+                    if (!pendingLink) {
+                        const clientType = document.querySelector('input[name="client-type"]:checked').value;
+                        if (clientType === 'PF') {
+                            const clientName = document.getElementById('client-name').value.trim();
+                            if (!clientName) {
+                                showToast('O Nome do Cliente (PF) é obrigatório.', true);
+                                return false;
+                            }
+                        } else { // PJ
+                            const companyName = document.getElementById('pj-company-name').value.trim();
+                            if (!companyName) {
+                                showToast('O Nome da Empresa (PJ) é obrigatório.', true);
+                                return false;
+                            }
                         }
                     }
                 }
@@ -5150,7 +5164,7 @@
                             return false;
                         }
                     } else {
-                        const parsedTimes = mainTimeSlotsCtrl.read(true, {
+                        const parsedTimes = mainTimeSlotsCtrl.read(!pendingLink, {
                             allowContinuous: isMainMultiDayActive(),
                             continuous: isMainContinuousTime()
                         });
@@ -7228,7 +7242,7 @@
                         // Badge de status do cadastro público
                         let cadastroStatusBadge = '';
                         if (event.status === 'pendente_cadastro') {
-                            cadastroStatusBadge = `<div class="mb-2 px-3 py-1.5 rounded-md bg-amber-50 border border-amber-300 text-amber-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer resend-link-btn hover:bg-amber-100 transition-colors" data-id="${event.id}" title="Copiar / reenviar o link de cadastro"><i class="fas fa-hourglass-half"></i> Aguardando cadastro do cliente <span class="ml-auto text-amber-600 font-bold whitespace-nowrap"><i class="fas fa-share-nodes mr-1"></i>Reenviar link</span></div>`;
+                            cadastroStatusBadge = `<div class="mb-2 px-3 py-1.5 rounded-md bg-amber-50 border border-amber-300 text-amber-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer resend-link-btn hover:bg-amber-100 transition-colors" data-id="${event.id}" title="Editar, copiar ou reenviar o link de cadastro"><i class="fas fa-hourglass-half"></i> Aguardando cadastro do cliente <span class="ml-auto text-amber-600 font-bold whitespace-nowrap"><i class="fas fa-pen-to-square mr-1"></i>Editar / reenviar link</span></div>`;
                         } else if (event.status === 'cadastro_em_andamento') {
                             // Indica que o cliente abriu o link e está preenchendo (auto-save em andamento).
                             const fieldsFilled = [event.clientName, event.clientPhone, event.clientCpf, event.cep, event.clientAddress].filter(Boolean).length;
@@ -8991,6 +9005,7 @@
                 paymentStatus: event.paymentStatus,
                 signalAmount: event.signalAmount,
                 signalReceived: event.signalReceived,
+                pixKey: event.pixKey ?? null,
                 isBirthday: event.isBirthday,
                 birthdayPersonName: event.birthdayPersonName,
                 birthdayPersonDob: event.birthdayPersonDob,
@@ -9345,13 +9360,14 @@
                 // anchorBtn (o botão "Ações" do card) permanece no DOM após a folha fechar,
                 // então serve de âncora para o spinner de carregamento das ações de IA.
                 const items = [];
-                items.push({ icon: 'fa-pencil-alt', color: '#2563eb', label: 'Editar evento', sub: 'Dados, itens e valores', run: () => handleEditEvent(eventId, dateStr) });
+                items.push({ icon: 'fa-pencil-alt', color: '#2563eb', label: 'Editar evento', sub: 'Dados completos, itens e valores', run: () => handleEditEvent(eventId, dateStr) });
+                if (event.eventType !== 'meeting') {
+                    items.push({ icon: 'fa-pen-to-square', color: '#4f46e5', label: 'Editar link de cadastro', sub: 'Altera itens, brindes, especificidades e condições mantendo o mesmo link', run: () => openLinkCadastroModal(event.date, event) });
+                    items.push({ icon: 'fa-share-nodes', color: '#d97706', label: isAwaitingClient ? 'Reenviar link de cadastro' : 'Compartilhar link de cadastro', sub: 'Copiar / enviar o link pelo WhatsApp', run: () => reopenShareForEvent(event) });
+                }
                 if (isMultiDay) {
                     items.push({ icon: 'fa-clock', color: '#4f46e5', label: 'Editar horário deste dia', sub: `Apenas ${dayBR}, sem afetar os outros`, run: () => handleEditDayTime(eventId, dateStr) });
                     items.push({ icon: 'fa-calendar-minus', color: '#d97706', label: `Remover só o dia ${dayBR}`, sub: 'Mantém os demais dias agendados', run: () => handleRemoveSingleDay(eventId, dateStr) });
-                }
-                if (isAwaitingClient) {
-                    items.push({ icon: 'fa-share-nodes', color: '#d97706', label: 'Reenviar link de cadastro', sub: 'Copiar / compartilhar com o cliente', run: () => reopenShareForEvent(event) });
                 }
                 items.push({ icon: 'fa-comment-dots', color: '#16a34a', label: 'Criar mensagem de confirmação', sub: 'Gera o texto com IA', run: () => handleGenerateMessage(eventId, anchorBtn) });
                 items.push({ icon: 'fa-file-signature', color: '#9333ea', label: 'Gerar contrato', sub: 'Gera o contrato com IA', run: () => handleGenerateContract(eventId, anchorBtn) });
@@ -10749,6 +10765,7 @@
                 // Cálculo de preço unificado (mesma lógica do display): atrações × dias ativos (ou valor fechado);
                 // frete e locações externas contam uma vez.
                 const pricing = computeEventPricing();
+                const pendingLinkSubmit = isEditingPendingClientLink();
                 let parsedEventTimes = { startTime: null, endTime: null, timeSlots: null };
                 let resolvedContractedHours = null;
                 if (isMainTimeTbd()) {
@@ -10759,7 +10776,7 @@
                     }
                     resolvedContractedHours = ch.value;
                 } else {
-                    parsedEventTimes = mainTimeSlotsCtrl.read(true, {
+                    parsedEventTimes = mainTimeSlotsCtrl.read(!pendingLinkSubmit, {
                         allowContinuous: !!(finalEndDate && finalEndDate > finalDate),
                         continuous: !!(finalEndDate && finalEndDate > finalDate) && document.querySelector('input[name="event-time-mode"]:checked')?.value === 'continuous'
                     });
@@ -10868,7 +10885,7 @@
 
                 // Dados do Cliente (PF ou PJ)
                 if (clientType === 'PF') {
-                    eventData.clientName = document.getElementById('client-name').value.trim();
+                    eventData.clientName = document.getElementById('client-name').value.trim() || null;
                     eventData.clientCpf = document.getElementById('client-cpf').value;
                     eventData.clientRg = document.getElementById('client-rg').value;
                     eventData.clientDob = document.getElementById('client-dob').value;
@@ -10877,7 +10894,7 @@
                     eventData.clientSocial = document.getElementById('client-social').value.trim();
                     eventData.clientSocialChecked = document.getElementById('client-social-checked').value === 'true';
                 } else {
-                    eventData.clientName = document.getElementById('pj-company-name').value.trim();
+                    eventData.clientName = document.getElementById('pj-company-name').value.trim() || null;
                     eventData.cnpj = document.getElementById('pj-cnpj').value;
                     eventData.companyAddress = document.getElementById('pj-company-address').value;
                     eventData.repName = document.getElementById('pj-rep-name').value;
@@ -12308,8 +12325,9 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
             // ===== LINK DE CADASTRO: Modal + Lógica =====
             let linkCadastroToys = [];
             let linkCadastroDateStr = '';
-            // Contexto do último link gerado (para montar a mensagem premium de compartilhamento)
-            let linkShareContext = { clientName: '', clientPhone: '', companyName: '', dateBR: '', signalAmount: 0, url: '' };
+            let editingLinkEventId = null; // null = novo link; número = editando evento/link já existente (mantém URL /e/<id>)
+            // Contexto do último link gerado/editado (para montar a mensagem premium de compartilhamento)
+            let linkShareContext = { eventId: null, clientName: '', clientPhone: '', companyName: '', dateBR: '', signalAmount: 0, url: '' };
 
             const formatLinkClientPhone = (value) => {
                 const digits = String(value || '').replace(/\D/g, '').slice(0, 11);
@@ -12432,9 +12450,17 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                 if (!cb.checked || !v || !linkCadastroDateStr || v <= linkCadastroDateStr) return '';
                 return v;
             };
-            // Quantos dias o link vai cobrir (mesma regra do resto do sistema: intervalo inteiro).
-            const linkCadastroDayCount = () =>
-                listDatesInRange(linkCadastroDateStr, linkCadastroEndDate() || linkCadastroDateStr).length || 1;
+            // Quantos dias o link vai cobrir (respeita dias excluídos se editando e o período não mudou).
+            const linkCadastroDayCount = () => {
+                const endStr = linkCadastroEndDate();
+                if (editingLinkEventId != null) {
+                    const orig = events.find(e => e.id === editingLinkEventId);
+                    if (orig && orig.date === linkCadastroDateStr && (orig.endDate || '') === (endStr || '')) {
+                        return getEventActiveDates(orig).length || 1;
+                    }
+                }
+                return listDatesInRange(linkCadastroDateStr, endStr || linkCadastroDateStr).length || 1;
+            };
 
             const isLinkPricingFixed = () =>
                 linkCadastroDayCount() > 1 && document.querySelector('input[name="link-pricing-mode"]:checked')?.value === 'fixed';
@@ -12494,47 +12520,85 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                 if (endLbl) endLbl.textContent = isCont ? `Fim (último dia · ${fmtDMShort(endStr)})` : 'Fim';
             };
 
-            const openLinkCadastroModal = (dateStr) => {
-                linkCadastroDateStr = dateStr;
+            const openLinkCadastroModal = (dateStr, eventToEdit = null) => {
+                const isEdit = !!(eventToEdit && eventToEdit.id != null);
+                editingLinkEventId = isEdit ? eventToEdit.id : null;
+                linkCadastroDateStr = (isEdit && eventToEdit.date) ? eventToEdit.date : dateStr;
                 linkCadastroToys = [];
-                const [y, m, d] = dateStr.split('-');
-                document.getElementById('link-cadastro-date').value = `${d}/${m}/${y}`;
-                document.getElementById('link-cadastro-multiday').checked = false;
-                document.getElementById('link-cadastro-enddate-wrap').classList.add('hidden');
-                document.getElementById('link-pricing-mode-wrap')?.classList.add('hidden');
-                const defaultPricingRadio = document.querySelector('input[name="link-pricing-mode"][value="perDay"]');
-                if (defaultPricingRadio) defaultPricingRadio.checked = true;
-                const defaultTimeModeRadio = document.querySelector('input[name="link-time-mode"][value="daily"]');
-                if (defaultTimeModeRadio) defaultTimeModeRadio.checked = true;
-                const linkTbdEl = document.getElementById('link-time-tbd');
-                if (linkTbdEl) linkTbdEl.checked = false;
-                const linkHoursEl = document.getElementById('link-contracted-hours');
-                if (linkHoursEl) linkHoursEl.value = '';
-                const endInput = document.getElementById('link-cadastro-end-date');
-                endInput.value = '';
-                endInput.min = dateStr;
-                document.getElementById('link-cadastro-client-name').value = '';
-                document.getElementById('link-cadastro-client-phone').value = '';
-                setMunicipalityForm('link-municipality-status', null);
-                linkTimeSlotsCtrl.clear();
-                syncLinkTimeModeUI();
-                document.getElementById('link-discount-type').value = 'fixed';
-                document.getElementById('link-discount-value').value = 0;
-                document.getElementById('link-delivery-fee').value = 0;
-                document.getElementById('link-entrada-percent').value = '';
-                document.getElementById('link-entrada-value').value = '';
-                // Chave PIX: lembra a última usada
-                document.getElementById('link-pix-key').value = localStorage.getItem('aero_last_pix') || '';
-                // Ao contrário do PIX, as condições NÃO são restauradas sozinhas: herdar em
-                // silêncio a condição da escola anterior ("faturado em 30 dias") dentro do
-                // contrato de uma festa infantil é erro caro. Fica como chip "Último usado".
-                linkPaymentTermsEl().value = '';
-                renderLinkPaymentChips();
-                updateLinkPaymentCounter();
-                document.getElementById('link-cadastro-config').classList.remove('hidden');
-                document.getElementById('link-cadastro-share').classList.add('hidden');
 
-                // Popula select de empresas
+                const titleEl = document.getElementById('link-cadastro-title');
+                const subEl = document.getElementById('link-cadastro-subtitle');
+                const bannerEl = document.getElementById('link-cadastro-edit-banner');
+                const genBtn = document.getElementById('link-cadastro-generate-btn');
+                if (titleEl) {
+                    titleEl.innerHTML = isEdit
+                        ? `<i class="fas fa-pen-to-square mr-2 text-indigo-500"></i>Editar Link de Cadastro${eventToEdit.code != null ? ` #${eventToEdit.code}` : ''}`
+                        : '<i class="fas fa-link mr-2 text-amber-500"></i>Link de Cadastro';
+                }
+                if (subEl) {
+                    subEl.textContent = isEdit
+                        ? 'Edite os dados abaixo — o link enviado ao cliente continua o mesmo.'
+                        : 'Pré-preencha o que já sabe — o cliente completa o restante.';
+                }
+                if (bannerEl) {
+                    if (isEdit && eventToEdit.signedAt) {
+                        bannerEl.className = 'mb-3 px-3 py-2 rounded-lg text-xs font-medium bg-amber-50 border border-amber-300 text-amber-800';
+                        bannerEl.innerHTML = '<i class="fas fa-triangle-exclamation mr-1"></i>Este contrato já foi assinado pelo cliente. Alterar itens, valores ou condições atualiza o link sem gerar uma nova assinatura.';
+                    } else if (isEdit) {
+                        bannerEl.className = 'mb-3 px-3 py-2 rounded-lg text-xs font-medium bg-indigo-50 border border-indigo-200 text-indigo-800';
+                        bannerEl.innerHTML = '<i class="fas fa-circle-info mr-1"></i>A URL enviada ao cliente não muda — assim que salvar, ele já vê os dados atualizados ao abrir ou recarregar o link.';
+                    } else {
+                        bannerEl.classList.add('hidden');
+                        bannerEl.innerHTML = '';
+                    }
+                }
+                if (genBtn) {
+                    genBtn.innerHTML = isEdit
+                        ? '<i class="fas fa-floppy-disk mr-1"></i>Salvar alterações'
+                        : '<i class="fas fa-link mr-1"></i>Gerar Link';
+                }
+
+                const dateInput = document.getElementById('link-cadastro-date');
+                if (dateInput) dateInput.value = linkCadastroDateStr || '';
+
+                const existingEndDate = (isEdit && eventToEdit.endDate && eventToEdit.endDate > linkCadastroDateStr) ? eventToEdit.endDate : '';
+                document.getElementById('link-cadastro-multiday').checked = !!existingEndDate;
+                document.getElementById('link-cadastro-enddate-wrap').classList.toggle('hidden', !existingEndDate);
+                const endInput = document.getElementById('link-cadastro-end-date');
+                endInput.min = linkCadastroDateStr || '';
+                endInput.value = existingEndDate;
+
+                const pricingModeVal = (isEdit && existingEndDate && isFixedPackageMultiDay(eventToEdit)) ? 'fixed' : 'perDay';
+                const pricingRadio = document.querySelector(`input[name="link-pricing-mode"][value="${pricingModeVal}"]`);
+                if (pricingRadio) pricingRadio.checked = true;
+
+                const isContExisting = isEdit && existingEndDate && EventReservations.isContinuousMultiDay(eventToEdit);
+                const timeModeRadio = document.querySelector(`input[name="link-time-mode"][value="${isContExisting ? 'continuous' : 'daily'}"]`);
+                if (timeModeRadio) timeModeRadio.checked = true;
+
+                const hasOpenHours = isEdit && Number(eventToEdit.contractedHours) > 0 && !eventToEdit.startTime && !eventToEdit.endTime;
+                const linkTbdEl = document.getElementById('link-time-tbd');
+                if (linkTbdEl) linkTbdEl.checked = hasOpenHours;
+                const linkHoursEl = document.getElementById('link-contracted-hours');
+                if (linkHoursEl) {
+                    linkHoursEl.value = (isEdit && Number(eventToEdit.contractedHours) > 0) ? String(eventToEdit.contractedHours) : '';
+                    linkHoursEl.dataset.preservedHours = (isEdit && Number(eventToEdit.contractedHours) > 0) ? String(eventToEdit.contractedHours) : '';
+                }
+
+                const existingPhone = isEdit
+                    ? ((eventToEdit.clientType === 'PJ' ? (eventToEdit.repPhone || eventToEdit.clientPhone) : eventToEdit.clientPhone) || '')
+                    : '';
+                document.getElementById('link-cadastro-client-name').value = isEdit ? (eventToEdit.clientName || '') : '';
+                document.getElementById('link-cadastro-client-phone').value = existingPhone ? formatLinkClientPhone(existingPhone) : '';
+                setMunicipalityForm('link-municipality-status', isEdit ? eventToEdit : null);
+
+                if (isEdit && !hasOpenHours) {
+                    linkTimeSlotsCtrl.setSlots(getEventTimesForDate(eventToEdit).slots);
+                } else {
+                    linkTimeSlotsCtrl.clear();
+                }
+
+                // Popula select de empresas ANTES de selecionar o valor
                 const selCompany = document.getElementById('link-cadastro-company');
                 selCompany.innerHTML = '<option value="">Selecione a empresa</option>';
                 (companies || []).slice()
@@ -12545,11 +12609,51 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                         opt.textContent = c.name;
                         selCompany.appendChild(opt);
                     });
-                // Pré-seleciona se só houver uma empresa
-                if ((companies || []).length === 1) selCompany.value = companies[0].id;
+                if (isEdit && eventToEdit.yourCompanyId != null) {
+                    selCompany.value = String(eventToEdit.yourCompanyId);
+                } else if ((companies || []).length === 1) {
+                    selCompany.value = companies[0].id;
+                }
 
-                renderLinkToysList();
-                updateLinkTotalPrice();
+                // Carrega brinquedos existentes no modo edição
+                if (isEdit) {
+                    const rawItems = (Array.isArray(eventToEdit.items) && eventToEdit.items.length)
+                        ? eventToEdit.items
+                        : (Array.isArray(eventToEdit.toys) ? eventToEdit.toys : []);
+                    linkCadastroToys = rawItems.map(item => {
+                        const toyId = item.toyId || item.toy?.id || item.id;
+                        const catalogToy = (toys || []).find(t => t.id === toyId);
+                        return {
+                            id: toyId,
+                            name: catalogToy?.name || item.toy?.name || item.name || 'Brinquedo',
+                            quantity: parseInt(item.quantity, 10) || 1,
+                            price: item.isGift ? 0 : (parseFloat(item.price ?? item.valor ?? 0) || 0),
+                            isGift: !!item.isGift,
+                            specification: item.specification || null,
+                            startTime: item.startTime || null,
+                            endTime: item.endTime || null
+                        };
+                    }).filter(it => it.id != null);
+                }
+
+                document.getElementById('link-discount-type').value = isEdit ? (eventToEdit.discountType || 'fixed') : 'fixed';
+                document.getElementById('link-discount-value').value = isEdit ? (eventToEdit.discountValue || 0) : 0;
+                document.getElementById('link-delivery-fee').value = isEdit ? (eventToEdit.deliveryFee || 0) : 0;
+                document.getElementById('link-entrada-percent').value = '';
+                document.getElementById('link-entrada-value').value = (isEdit && Number(eventToEdit.signalAmount) > 0) ? String(eventToEdit.signalAmount) : '';
+                // No modo edição usa a chave PIX salva no evento (não sobrescreve com a última do localStorage)
+                document.getElementById('link-pix-key').value = isEdit
+                    ? (eventToEdit.pixKey || '')
+                    : (localStorage.getItem('aero_last_pix') || '');
+                // Ao contrário do PIX, as condições NÃO são restauradas sozinhas em links novos.
+                linkPaymentTermsEl().value = isEdit ? (eventToEdit.contractPaymentTerms || '') : '';
+                renderLinkPaymentChips();
+                updateLinkPaymentCounter();
+                const linkObsEl = document.getElementById('link-event-observations');
+                if (linkObsEl) linkObsEl.value = isEdit ? (eventToEdit.eventObservations || '') : '';
+
+                document.getElementById('link-cadastro-config').classList.remove('hidden');
+                document.getElementById('link-cadastro-share').classList.add('hidden');
 
                 // Popula select de brinquedos
                 const sel = document.getElementById('link-toy-select');
@@ -12563,13 +12667,14 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
 
                 linkToyPriceSync.reset();
                 const linkToySpec = document.getElementById('link-toy-spec');
-                const linkObsEl = document.getElementById('link-event-observations');
                 const linkToySt = document.getElementById('link-toy-start-time');
                 const linkToyEt = document.getElementById('link-toy-end-time');
                 if (linkToySpec) linkToySpec.value = '';
-                if (linkObsEl) linkObsEl.value = '';
                 if (linkToySt) linkToySt.value = '';
                 if (linkToyEt) linkToyEt.value = '';
+
+                renderLinkToysList();
+                refreshLinkMultiDay();
                 document.getElementById('modal-link-cadastro').classList.remove('hidden');
             };
 
@@ -12653,8 +12758,12 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                 const discountAmount = discountType === 'percent'
                     ? (subtotal * discountValue / 100)
                     : discountValue;
-                const total = Math.max(0, subtotal - discountAmount) + deliveryFee;
-                return { days, perDay, isFixed, subtotal, discountType, discountValue, deliveryFee, discountAmount, total };
+                const origEv = editingLinkEventId != null ? events.find(e => e.id === editingLinkEventId) : null;
+                const externalRentalsTotal = origEv
+                    ? (origEv.externalRentals || []).reduce((acc, r) => acc + externalRentalClientPrice(r), 0)
+                    : 0;
+                const total = Math.max(0, subtotal - discountAmount) + externalRentalsTotal + deliveryFee;
+                return { days, perDay, isFixed, subtotal, discountType, discountValue, deliveryFee, discountAmount, externalRentalsTotal, total };
             };
 
             const updateLinkTotalPrice = () => {
@@ -12731,6 +12840,15 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                 updateLinkTotalPrice();
             };
             linkPaymentTermsEl().addEventListener('input', updateLinkPaymentCounter);
+            document.getElementById('link-cadastro-date').addEventListener('change', (e) => {
+                const val = (e.target.value || '').trim();
+                if (val) {
+                    linkCadastroDateStr = val;
+                    const endInput = document.getElementById('link-cadastro-end-date');
+                    if (endInput) endInput.min = val;
+                    refreshLinkMultiDay();
+                }
+            });
             document.getElementById('link-cadastro-multiday').addEventListener('change', refreshLinkMultiDay);
             document.getElementById('link-cadastro-end-date').addEventListener('change', refreshLinkMultiDay);
             document.getElementById('link-cadastro-end-date').addEventListener('input', refreshLinkMultiDay);
@@ -12814,6 +12932,7 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
             });
 
             const closeLinkCadastroModal = () => {
+                editingLinkEventId = null;
                 document.getElementById('modal-link-cadastro').classList.add('hidden');
             };
             document.getElementById('close-link-cadastro-btn').addEventListener('click', closeLinkCadastroModal);
@@ -12821,7 +12940,17 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
             document.getElementById('close-link-share-btn').addEventListener('click', closeLinkCadastroModal);
 
             document.getElementById('link-cadastro-generate-btn').addEventListener('click', async () => {
-                if (linkCadastroToys.length === 0) { showToast('Adicione ao menos um brinquedo.', true); return; }
+                const isEdit = editingLinkEventId != null;
+                const existingLinkEvent = isEdit ? events.find(e => e.id === editingLinkEventId) : null;
+                const chosenDateStr = (document.getElementById('link-cadastro-date')?.value || '').trim() || linkCadastroDateStr;
+                if (!chosenDateStr) {
+                    showToast('Informe a data do evento.', true);
+                    document.getElementById('link-cadastro-date')?.focus();
+                    return;
+                }
+                linkCadastroDateStr = chosenDateStr;
+
+                if (linkCadastroToys.length === 0 && !(existingLinkEvent?.externalRentals?.length)) { showToast('Adicione ao menos um brinquedo.', true); return; }
                 const selectedCompanyId = document.getElementById('link-cadastro-company').value;
                 if (!selectedCompanyId) { showToast('Selecione a empresa contratada.', true); return; }
                 const multiDayChecked = document.getElementById('link-cadastro-multiday').checked;
@@ -12888,8 +13017,10 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                         showToast(parsedLinkTimes.error, true);
                         return;
                     }
+                    const preservedHours = parseFloat(document.getElementById('link-contracted-hours')?.dataset?.preservedHours || '');
+                    linkContractedHours = (isEdit && Number.isFinite(preservedHours) && preservedHours > 0) ? preservedHours : null;
                 }
-                const eventId = Date.now();
+                const eventId = isEdit ? editingLinkEventId : Date.now();
                 const clientNameInput = document.getElementById('link-cadastro-client-name').value.trim();
                 const clientPhoneInput = document.getElementById('link-cadastro-client-phone').value.trim();
                 const linkItemsPayload = linkCadastroToys.map(t => ({
@@ -12917,12 +13048,13 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                         linkEndTime = b.endTime;
                     }
                 }
-                const eventData = {
-                    id: eventId,
+                const linkOverrides = {
                     date: linkCadastroDateStr,
                     endDate: endDateStr || null,
                     clientName: clientNameInput || null,
-                    clientPhone: clientPhoneInput || null,
+                    ...(existingLinkEvent?.clientType === 'PJ'
+                        ? { repPhone: clientPhoneInput || null }
+                        : { clientPhone: clientPhoneInput || null }),
                     yourCompanyId: parseFloat(selectedCompanyId),
                     startTime: linkStartTime,
                     endTime: linkEndTime,
@@ -12934,18 +13066,35 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                     discountType,
                     discountValue,
                     deliveryFee,
-                    signalAmount: signalAmount || null,
+                    signalAmount: signalAmount || 0,
                     pixKey: pixKey || null,
                     contractPaymentTerms: paymentTerms || null,
                     eventObservations: linkObservations || null,
-                    status: 'pendente_cadastro',
                     municipalityStatus: readMunicipalityStatus('link-municipality-status')
                 };
+                if (existingLinkEvent && (existingLinkEvent.date !== linkCadastroDateStr || (existingLinkEvent.endDate || null) !== (endDateStr || null))) {
+                    linkOverrides.excludedDates = null;
+                }
+                const eventData = existingLinkEvent
+                    ? buildEventPayload(existingLinkEvent, linkOverrides)
+                    : {
+                        id: eventId,
+                        ...linkOverrides,
+                        signalAmount: signalAmount || null,
+                        status: 'pendente_cadastro'
+                    };
                 try {
                     const response = await api.salvarEvento(eventData);
-                    if (!response || !response.success) throw new Error(response?.error || 'Erro ao criar evento');
+                    if (!response || !response.success) throw new Error(response?.error || (isEdit ? 'Erro ao atualizar link' : 'Erro ao criar evento'));
                     const savedEvent = response.data;
-                    events.push({ ...savedEvent, toys: savedEvent.items || linkCadastroToys, items: savedEvent.items || linkCadastroToys });
+                    const updatedForUI = { ...savedEvent, toys: savedEvent.items || linkCadastroToys, items: savedEvent.items || linkCadastroToys };
+                    const existingIdx = events.findIndex(ev => ev.id === savedEvent.id);
+                    if (existingIdx !== -1) {
+                        events[existingIdx] = updatedForUI;
+                    } else {
+                        events.push(updatedForUI);
+                    }
+                    editingLinkEventId = savedEvent.id;
                     renderAll();
 
                     // Lembra a última chave PIX usada
@@ -12962,7 +13111,14 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                     const dateBR = endDateStr
                         ? `${fmtDateBR(linkCadastroDateStr)} a ${fmtDateBR(endDateStr)}`
                         : fmtDateBR(linkCadastroDateStr);
-                    linkShareContext = { clientName: clientNameInput, clientPhone: clientPhoneInput, companyName, dateBR, isMultiDay: !!endDateStr, signalAmount, url };
+                    linkShareContext = { eventId: savedEvent.id, clientName: clientNameInput, clientPhone: clientPhoneInput, companyName, dateBR, isMultiDay: !!endDateStr, signalAmount, url };
+
+                    const shareTitle = document.getElementById('link-share-title');
+                    const shareSub = document.getElementById('link-share-subtitle');
+                    if (shareTitle) shareTitle.textContent = isEdit ? 'Link atualizado!' : 'Convite pronto!';
+                    if (shareSub) shareSub.textContent = isEdit
+                        ? 'O mesmo link já está atualizado para o cliente.'
+                        : 'Envie ao cliente com um toque.';
 
                     // Preenche o resumo discreto
                     document.getElementById('link-share-client').textContent = clientNameInput || 'A definir';
@@ -12980,10 +13136,15 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
 
                     document.getElementById('link-cadastro-config').classList.add('hidden');
                     document.getElementById('link-cadastro-share').classList.remove('hidden');
-                    showToast(savedEvent?.code != null ? `Evento #${savedEvent.code} criado! Compartilhe o link com o cliente.` : 'Evento criado! Compartilhe o link com o cliente.', false);
+                    showToast(
+                        isEdit
+                            ? (savedEvent?.code != null ? `Link do evento #${savedEvent.code} atualizado!` : 'Link atualizado com sucesso!')
+                            : (savedEvent?.code != null ? `Evento #${savedEvent.code} criado! Compartilhe o link com o cliente.` : 'Evento criado! Compartilhe o link com o cliente.'),
+                        false
+                    );
                 } catch (err) {
-                    console.error('Erro ao gerar link:', err);
-                    showToast(err?.message || 'Erro ao criar evento. Tente novamente.', true);
+                    console.error(isEdit ? 'Erro ao atualizar link:' : 'Erro ao gerar link:', err);
+                    showToast(err?.message || (isEdit ? 'Erro ao atualizar link. Tente novamente.' : 'Erro ao criar evento. Tente novamente.'), true);
                 }
             });
 
@@ -13002,8 +13163,8 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                 });
             });
 
-            // Reabre o painel de compartilhamento (copiar + WhatsApp) para um evento
-            // JÁ criado — permite reenviar o link sem gerar outro.
+            // Reabre o painel de compartilhamento (copiar + WhatsApp + editar link) para um evento
+            // JÁ criado — permite reenviar ou editar o link mantendo a mesma URL.
             const reopenShareForEvent = (event) => {
                 if (!event) return;
                 const url = `${window.location.origin}/e/${event.id}`;
@@ -13016,7 +13177,12 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                 const signalAmount = Number(event.signalAmount) || 0;
                 const clientName = event.clientName || '';
                 const clientPhone = (event.clientType === 'PJ' ? (event.repPhone || event.clientPhone) : event.clientPhone) || '';
-                linkShareContext = { clientName, clientPhone, companyName, dateBR, isMultiDay, signalAmount, url };
+                linkShareContext = { eventId: event.id, clientName, clientPhone, companyName, dateBR, isMultiDay, signalAmount, url };
+
+                const shareTitle = document.getElementById('link-share-title');
+                const shareSub = document.getElementById('link-share-subtitle');
+                if (shareTitle) shareTitle.textContent = 'Link de cadastro';
+                if (shareSub) shareSub.textContent = 'Envie ao cliente ou edite os dados sem mudar a URL.';
 
                 document.getElementById('link-cadastro-url').value = url;
                 document.getElementById('link-share-client').textContent = clientName || 'A definir';
@@ -13035,6 +13201,16 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                 document.getElementById('link-cadastro-share').classList.remove('hidden');
                 document.getElementById('modal-link-cadastro').classList.remove('hidden');
             };
+
+            document.getElementById('link-edit-existing-btn')?.addEventListener('click', () => {
+                const targetId = linkShareContext.eventId ?? editingLinkEventId;
+                const ev = events.find(x => x.id === targetId);
+                if (!ev) {
+                    showToast('Evento não encontrado para edição.', true);
+                    return;
+                }
+                openLinkCadastroModal(ev.date, ev);
+            });
 
             // Monta a mensagem premium, calorosa e personalizada para o cliente
             const buildLinkShareMessage = () => {

@@ -461,7 +461,7 @@ function buildEventFields(evt, userId) {
         paymentStatus: evt.paymentStatus,
         signalAmount: toFloatOr(evt.signalAmount, 0),
         signalReceived: evt.signalReceived || false,
-        pixKey: evt.pixKey || null,
+        ...(evt.pixKey !== undefined ? { pixKey: evt.pixKey || null } : {}),
         paymentDetails: evt.paymentDetails,
 
         // Condições de pagamento do contrato (texto público). Mesmo guard de eventLat/eventLng:

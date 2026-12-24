@@ -1214,3 +1214,50 @@ test('PropostaService suporta isGift (zera no subtotal/total) e specification em
     assert.equal(pub.items[1].isGift, true);
     assert.equal(pub.items[1].unitPrice, 0);
 });
+
+test('EventService.upsertEvent preserva pixKey em saves parciais que nao enviam o campo e atualiza quando enviado', async () => {
+    let lastUpdate = null;
+    const existing = {
+        id: 5001,
+        code: 1600,
+        date: '2027-04-10',
+        startTime: '14:00',
+        endTime: '18:00',
+        pixKey: '62999998888',
+        items: [{ toyId: 10, quantity: 1, price: 300 }]
+    };
+    const service = serviceWith({
+        event: {
+            findUnique: async () => existing,
+            findMany: async () => [],
+            upsert: async ({ update }) => {
+                lastUpdate = update;
+                return { ...existing, ...update, items: update.items.create, externalRentals: [] };
+            }
+        },
+        toy: { findMany: async () => [{ id: 10, name: 'Algodão Doce', quantity: 5 }] },
+        eventItem: { deleteMany: async () => {} },
+        eventExternalRental: { deleteMany: async () => {} }
+    });
+
+    // Save sem pixKey no payload -> campo não deve ser zerado
+    await service.upsertEvent({
+        id: 5001,
+        date: '2027-04-10',
+        startTime: '14:00',
+        endTime: '18:00',
+        items: [{ id: 10, quantity: 1, price: 300, specification: 'sem açúcar' }]
+    }, { id: 'u1' });
+    assert.equal('pixKey' in lastUpdate, false);
+
+    // Save com pixKey explícita (edição do link de cadastro) -> atualiza pixKey
+    await service.upsertEvent({
+        id: 5001,
+        date: '2027-04-10',
+        startTime: '14:00',
+        endTime: '18:00',
+        pixKey: 'contato@aerofestas.com.br',
+        items: [{ id: 10, quantity: 1, price: 0, isGift: true }]
+    }, { id: 'u1' });
+    assert.equal(lastUpdate.pixKey, 'contato@aerofestas.com.br');
+});
