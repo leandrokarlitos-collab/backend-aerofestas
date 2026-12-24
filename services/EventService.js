@@ -118,6 +118,18 @@ function normalizeDateOverridesField(value) {
                     delete nextItem.startTime;
                     delete nextItem.endTime;
                 }
+                if (it.isGift === true) {
+                    nextItem.isGift = true;
+                    nextItem.price = 0;
+                } else {
+                    delete nextItem.isGift;
+                }
+                const spec = normalizeItemSpecification(it.specification ?? it.especificidade ?? it.details);
+                if (spec) {
+                    nextItem.specification = spec;
+                } else {
+                    delete nextItem.specification;
+                }
                 return nextItem;
             });
         }
@@ -230,6 +242,19 @@ function normalizeContractPaymentTerms(value) {
     return s;
 }
 
+const MAX_ITEM_SPECIFICATION = 300;
+function normalizeItemSpecification(value) {
+    if (value === null || value === undefined) return null;
+    const s = String(value).replace(/\r\n?/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!s) return null;
+    if (s.length > MAX_ITEM_SPECIFICATION) {
+        const err = new Error(`Especificidade do item muito longa (máximo de ${MAX_ITEM_SPECIFICATION} caracteres).`);
+        err.status = 400;
+        throw err;
+    }
+    return s;
+}
+
 // Fire-and-forget: auditoria nunca deve quebrar o fluxo principal.
 function safeAudit(payload) {
     try {
@@ -255,9 +280,13 @@ function normalizeItems(rawItems) {
             err.status = 400;
             throw err;
         }
+        const isGift = item.isGift === true;
+        const specification = normalizeItemSpecification(item.specification ?? item.especificidade ?? item.details);
         out.push({
             quantity: parseInt(item.quantity) || 1,
-            price: toFloatOr(item.price, toFloatOr(item.valor, 0)),
+            price: isGift ? 0 : toFloatOr(item.price, toFloatOr(item.valor, 0)),
+            isGift,
+            specification,
             toyId,
             startTime: win.startTime,
             endTime: win.endTime
@@ -281,13 +310,17 @@ function normalizeExternalRentals(rawList) {
             err.status = 400;
             throw err;
         }
+        const isGift = r.isGift === true;
+        const specification = normalizeItemSpecification(r.specification ?? r.especificidade ?? r.details);
         const parsedPrice = toFloatOrNull(r.price);
         out.push({
             description,
             supplier: r.supplier ? String(r.supplier).trim() : null,
             quantity: parseInt(r.quantity) || 1,
             cost,
-            price: parsedPrice !== null && parsedPrice >= 0 ? parsedPrice : cost,
+            price: isGift ? 0 : (parsedPrice !== null && parsedPrice >= 0 ? parsedPrice : cost),
+            isGift,
+            specification,
             startTime: win.startTime,
             endTime: win.endTime
         });
@@ -850,10 +883,12 @@ async function getPublicEvent(id) {
             id: i.toyId,
             nome: i.toy?.name || 'Item',
             quantidade: i.quantity,
-            precoUnitario: i.price,
+            precoUnitario: i.isGift ? 0 : i.price,
+            isGift: !!i.isGift,
+            specification: i.specification || null,
             startTime: i.startTime || null,
             endTime: i.endTime || null,
-            adicionadoPeloCliente: i.price === null || i.price === undefined
+            adicionadoPeloCliente: !i.isGift && (i.price === null || i.price === undefined)
         })),
         subtotal: event.subtotal,
         discountType: event.discountType,
@@ -1067,13 +1102,15 @@ async function updatePublicEvent(id, d, meta = {}) {
         }
     }
 
-    // Brinquedos extras pedidos pelo cliente (sem preço — admin define depois).
+    // Brinquedos extras pedidos pelo cliente (sem preço, nunca brinde/especificidade — admin define depois).
     if (normalizedNewItems.length > 0) {
         const items = normalizedNewItems.map(it => ({
             eventId,
             toyId: it.toyId,
             quantity: it.quantity,
             price: null,
+            isGift: false,
+            specification: null,
             startTime: it.startTime,
             endTime: it.endTime
         }));

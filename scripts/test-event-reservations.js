@@ -974,3 +974,243 @@ test('EventService.checkAvailability e updatePublicEvent suportam itemSchedules 
     assert.match(updatedEventData.clientChangeNote, /Touro Mecânico \(12:00–16:00\)/);
     assert.match(updatedEventData.clientChangeNote, /Futebol de Sabão \(16:00–22:00\)/);
 });
+
+// --- TESTES DE BRINDE (isGift) E ESPECIFICIDADE (specification) ---
+
+test('EventService.upsertEvent normaliza isGift (força price=0) e specification em items, externalRentals e dateOverrides', async () => {
+    let savedPayload = null;
+    const service = serviceWith({
+        event: {
+            findUnique: async () => null,
+            findMany: async () => [],
+            aggregate: async () => ({ _max: { code: 1500 } }),
+            upsert: async ({ create }) => {
+                savedPayload = create;
+                return {
+                    ...create,
+                    items: create.items.create,
+                    externalRentals: create.externalRentals.create
+                };
+            }
+        },
+        toy: { findMany: async () => [{ id: 10, name: 'Algodão Doce', quantity: 5 }, { id: 20, name: 'Pula-Pula', quantity: 5 }] },
+        eventItem: { deleteMany: async () => {} },
+        eventExternalRental: { deleteMany: async () => {} }
+    });
+
+    await service.upsertEvent({
+        date: '2027-02-10',
+        endDate: '2027-02-11',
+        startTime: '14:00',
+        endTime: '18:00',
+        eventObservations: 'Montagem no 2º andar (recado interno)',
+        items: [
+            { id: 10, quantity: 1, price: 350, isGift: false, specification: '  sem açúcar   e monitor  ' },
+            { id: 20, quantity: 1, price: 250, isGift: true, specification: 'pula-pula pequeno' }
+        ],
+        externalRentals: [
+            { description: 'Pipoqueira', quantity: 1, cost: 150, price: 300, isGift: true, specification: 'sem sal' }
+        ],
+        dateOverrides: {
+            '2027-02-11': {
+                items: [
+                    { id: 10, quantity: 1, price: 999, isGift: true, specification: '  sem açúcar  ' }
+                ]
+            }
+        }
+    }, { id: 'u1' });
+
+    assert.equal(savedPayload.eventObservations, 'Montagem no 2º andar (recado interno)');
+    assert.equal(savedPayload.items.create.length, 2);
+    assert.equal(savedPayload.items.create[0].isGift, false);
+    assert.equal(savedPayload.items.create[0].price, 350);
+    assert.equal(savedPayload.items.create[0].specification, 'sem açúcar e monitor');
+    assert.equal(savedPayload.items.create[1].isGift, true);
+    assert.equal(savedPayload.items.create[1].price, 0);
+    assert.equal(savedPayload.items.create[1].specification, 'pula-pula pequeno');
+
+    assert.equal(savedPayload.externalRentals.create.length, 1);
+    assert.equal(savedPayload.externalRentals.create[0].cost, 150);
+    assert.equal(savedPayload.externalRentals.create[0].price, 0);
+    assert.equal(savedPayload.externalRentals.create[0].isGift, true);
+    assert.equal(savedPayload.externalRentals.create[0].specification, 'sem sal');
+
+    const overridesParsed = JSON.parse(savedPayload.dateOverrides);
+    assert.equal(overridesParsed['2027-02-11'].items[0].isGift, true);
+    assert.equal(overridesParsed['2027-02-11'].items[0].price, 0);
+    assert.equal(overridesParsed['2027-02-11'].items[0].specification, 'sem açúcar');
+
+    // Especificidade longa demais (> 300 chars) é rejeitada com 400 antes de gravar
+    await assert.rejects(
+        service.upsertEvent({
+            date: '2027-02-12',
+            startTime: '14:00',
+            endTime: '18:00',
+            items: [{ id: 10, quantity: 1, price: 100, specification: 'a'.repeat(301) }]
+        }, { id: 'u1' }),
+        e => e.status === 400
+    );
+});
+
+test('EventService.getPublicEvent expõe isGift/specification sem vazar eventObservations e updatePublicEvent protege newItems', async () => {
+    const mockEvent = {
+        id: 4001,
+        date: '2027-03-01',
+        endDate: null,
+        startTime: '14:00',
+        endTime: '18:00',
+        timeSlots: null,
+        contractedHours: null,
+        excludedDates: null,
+        dateOverrides: null,
+        eventObservations: 'RECADO INTERNO SECRETO',
+        subtotal: 350,
+        price: 350,
+        items: [
+            { id: 1, toyId: 10, quantity: 1, price: 350, isGift: false, specification: 'sem açúcar e monitor', startTime: null, endTime: null, toy: { id: 10, name: 'Algodão Doce' } },
+            { id: 2, toyId: 20, quantity: 1, price: 0, isGift: true, specification: null, startTime: null, endTime: null, toy: { id: 20, name: 'Piscina de Bolinhas' } },
+            { id: 3, toyId: 30, quantity: 1, price: null, isGift: false, specification: null, startTime: null, endTime: null, toy: { id: 30, name: 'Pula-Pula' } }
+        ],
+        company: null
+    };
+
+    let createdNewItems = null;
+    const service = serviceWith({
+        event: {
+            findUnique: async () => mockEvent,
+            findMany: async () => [],
+            update: async ({ data }) => ({ ...mockEvent, ...data })
+        },
+        eventItem: {
+            createMany: async ({ data }) => { createdNewItems = data; }
+        },
+        toy: { findMany: async () => [{ id: 10, name: 'Algodão Doce', quantity: 5 }, { id: 20, name: 'Piscina de Bolinhas', quantity: 5 }, { id: 30, name: 'Pula-Pula', quantity: 5 }] },
+        pushSubscription: { findMany: async () => [] }
+    });
+
+    const pub = await service.getPublicEvent(4001);
+    assert.equal('eventObservations' in pub, false);
+    assert.equal(pub.items[0].isGift, false);
+    assert.equal(pub.items[0].specification, 'sem açúcar e monitor');
+    assert.equal(pub.items[0].adicionadoPeloCliente, false);
+    assert.equal(pub.items[1].isGift, true);
+    assert.equal(pub.items[1].precoUnitario, 0);
+    assert.equal(pub.items[1].adicionadoPeloCliente, false);
+    assert.equal(pub.items[2].adicionadoPeloCliente, true);
+
+    // Tentativa de cliente injetar isGift=true ou specification em newItems é neutralizada
+    await service.updatePublicEvent(4001, {
+        clientType: 'PF',
+        clientName: 'Cliente Teste',
+        date: '2027-03-01',
+        startTime: '14:00',
+        endTime: '18:00',
+        newItems: [{ id: 30, quantity: 1, isGift: true, specification: 'tentativa cliente' }]
+    });
+    assert.equal(createdNewItems.length, 1);
+    assert.equal(createdNewItems[0].isGift, false);
+    assert.equal(createdNewItems[0].specification, null);
+    assert.equal(createdNewItems[0].price, null);
+});
+
+test('PropostaService suporta isGift (zera no subtotal/total) e specification em upsert, duplicação e view pública', async () => {
+    const fs = require('node:fs');
+    const vm = require('node:vm');
+    let savedCreate = null;
+    let duplicatedCreate = null;
+    const mod = { exports: {} };
+    vm.runInNewContext(fs.readFileSync(require.resolve('../services/PropostaService'), 'utf8'), {
+        module: mod, console, process,
+        require: name => {
+            if (name === '../prisma/client') {
+                return {
+                    proposta: {
+                        findUnique: async ({ where }) => {
+                            if (where.slug === 'festa-teste-1234') {
+                                return {
+                                    id: 9001,
+                                    slug: 'festa-teste-1234',
+                                    status: 'sent',
+                                    viewedAt: null,
+                                    clientName: 'Maria',
+                                    showPrices: true,
+                                    subtotal: 400,
+                                    total: 400,
+                                    template: null,
+                                    items: [
+                                        { id: 1, toyId: 10, quantity: 1, unitPrice: 400, isGift: false, specification: 'sem açúcar e monitor', order: 0, toyNameSnapshot: 'Algodão Doce', toyImageSnapshot: null, toy: null },
+                                        { id: 2, toyId: 20, quantity: 1, unitPrice: 0, isGift: true, specification: null, order: 1, toyNameSnapshot: 'Pula-Pula', toyImageSnapshot: null, toy: null }
+                                    ]
+                                };
+                            }
+                            if (where.id === 9001) {
+                                return {
+                                    id: 9001,
+                                    slug: 'festa-teste-1234',
+                                    status: 'draft',
+                                    clientName: 'Maria',
+                                    showPrices: true,
+                                    subtotal: 400,
+                                    total: 400,
+                                    items: [
+                                        { id: 1, toyId: 10, quantity: 1, unitPrice: 400, isGift: false, specification: 'sem açúcar e monitor', order: 0, toyNameSnapshot: 'Algodão Doce', toyImageSnapshot: null },
+                                        { id: 2, toyId: 20, quantity: 1, unitPrice: 0, isGift: true, specification: null, order: 1, toyNameSnapshot: 'Pula-Pula', toyImageSnapshot: null }
+                                    ]
+                                };
+                            }
+                            return null;
+                        },
+                        upsert: async ({ create }) => {
+                            savedCreate = create;
+                            return { ...create, items: create.items.create };
+                        },
+                        create: async ({ data }) => {
+                            duplicatedCreate = data;
+                            return { ...data, items: data.items.create };
+                        },
+                        update: async () => ({})
+                    },
+                    propostaItem: { deleteMany: async () => {} },
+                    toy: {
+                        findMany: async () => [
+                            { id: 10, name: 'Algodão Doce', imageUrl: null, photos: [] },
+                            { id: 20, name: 'Pula-Pula', imageUrl: null, photos: [] }
+                        ]
+                    }
+                };
+            }
+            if (name === './audit') return { logAudit() {}, computeChanges() { return []; } };
+            if (name === './PropostaTemplateService') return {};
+            return require(name);
+        }
+    });
+    const PropostaService = mod.exports;
+
+    await PropostaService.upsertProposta({
+        clientName: 'Maria',
+        showPrices: true,
+        items: [
+            { toyId: 10, quantity: 1, unitPrice: 400, isGift: false, specification: '  sem açúcar e monitor ' },
+            { toyId: 20, quantity: 1, unitPrice: 300, isGift: true, specification: '' }
+        ]
+    }, { id: 'u1' });
+
+    assert.equal(savedCreate.subtotal, 400);
+    assert.equal(savedCreate.total, 400);
+    assert.equal(savedCreate.items.create[0].isGift, false);
+    assert.equal(savedCreate.items.create[0].specification, 'sem açúcar e monitor');
+    assert.equal(savedCreate.items.create[1].isGift, true);
+    assert.equal(savedCreate.items.create[1].unitPrice, 0);
+    assert.equal(savedCreate.items.create[1].specification, null);
+
+    await PropostaService.duplicateProposta(9001, { id: 'u1' });
+    assert.equal(duplicatedCreate.items.create[0].specification, 'sem açúcar e monitor');
+    assert.equal(duplicatedCreate.items.create[1].isGift, true);
+    assert.equal(duplicatedCreate.items.create[1].unitPrice, 0);
+
+    const pub = await PropostaService.getPublicProposta('festa-teste-1234');
+    assert.equal(pub.items[0].specification, 'sem açúcar e monitor');
+    assert.equal(pub.items[0].isGift, false);
+    assert.equal(pub.items[1].isGift, true);
+    assert.equal(pub.items[1].unitPrice, 0);
+});

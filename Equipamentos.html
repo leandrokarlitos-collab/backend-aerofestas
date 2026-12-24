@@ -1384,14 +1384,68 @@
         }
         .prop-toy-card {
             display: flex;
+            flex-wrap: wrap;
             align-items: center;
-            gap: 12px;
+            gap: 10px 12px;
             padding: 10px;
             border-radius: 14px;
             border: 1px solid var(--border);
             background: var(--surface-1);
             transition: all 0.18s ease;
             cursor: pointer;
+        }
+        .prop-toy-extras {
+            flex-basis: 100%;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px;
+            padding-top: 8px;
+            border-top: 1px dashed var(--border);
+            cursor: default;
+        }
+        .prop-gift-toggle {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 5px 10px;
+            border-radius: 999px;
+            border: 1px solid var(--border-strong);
+            background: var(--surface-2);
+            color: var(--text-muted);
+            font-size: 0.76rem;
+            font-weight: 700;
+            cursor: pointer;
+            transition: all 0.15s ease;
+            flex-shrink: 0;
+        }
+        .prop-gift-toggle.is-gift {
+            background: #ecfdf5;
+            border-color: #10b981;
+            color: #047857;
+        }
+        .dark .prop-gift-toggle.is-gift {
+            background: rgba(16, 185, 129, 0.16);
+            border-color: #34d399;
+            color: #6ee7b7;
+        }
+        .prop-toy-spec {
+            flex: 1;
+            min-width: 160px;
+            padding: 5px 10px !important;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            font-size: 0.78rem !important;
+            background: var(--surface-2);
+            color: var(--text);
+        }
+        .prop-toy-price:disabled {
+            background: #ecfdf5 !important;
+            border-color: #a7f3d0 !important;
+            color: #047857 !important;
+            font-weight: 700;
+            text-align: center;
+            cursor: not-allowed;
         }
         .prop-toy-card:hover {
             border-color: var(--brand-400);
@@ -3788,7 +3842,7 @@
 
         // Estado do wizard
         let propStep = 1;
-        let propSelections = new Map(); // toyId -> { quantity, unitPrice }
+        let propSelections = new Map(); // toyId -> { quantity, unitPrice, isGift, specification }
         let propTemplatesCache = [];
         let propGeneratedSlug = null;
         let editingPropostaId = null; // null = modo criar, número = modo editar
@@ -3803,6 +3857,7 @@
             if (!showPrices) return { subtotal: 0, total: 0, desconto: 0 };
             let subtotal = 0;
             propSelections.forEach((sel) => {
+                if (sel.isGift) return;
                 if (sel.unitPrice != null && !isNaN(sel.unitPrice)) {
                     subtotal += sel.unitPrice * sel.quantity;
                 }
@@ -3899,7 +3954,9 @@
                     if (item.toyId != null) {
                         propSelections.set(item.toyId, {
                             quantity: item.quantity || 1,
-                            unitPrice: item.unitPrice ?? null
+                            unitPrice: item.isGift ? 0 : (item.unitPrice ?? null),
+                            isGift: !!item.isGift,
+                            specification: item.specification || ''
                         });
                     }
                 }
@@ -4002,7 +4059,9 @@
                 const sel = propSelections.get(toy.id);
                 const isSelected = !!sel;
                 const qty = sel?.quantity || 1;
-                const unitPrice = sel?.unitPrice ?? (toy.defaultPrice ?? '');
+                const isGift = !!sel?.isGift;
+                const spec = sel?.specification || '';
+                const unitPrice = isGift ? '' : (sel?.unitPrice ?? (toy.defaultPrice ?? ''));
 
                 return `
                     <div class="prop-toy-card ${isSelected ? 'is-selected' : ''}" data-toy-id="${toy.id}">
@@ -4018,13 +4077,21 @@
                                     <input type="number" min="1" max="${toy.quantity}" value="${qty}" data-action="qty">
                                     <button type="button" data-action="inc" ${qty >= toy.quantity ? 'disabled' : ''}>+</button>
                                 </div>
-                                ${showPrices ? `<input type="number" class="prop-toy-price" min="0" step="0.01" inputmode="decimal" placeholder="R$" value="${unitPrice}" data-toy-id="${toy.id}" data-action="price">` : ''}
+                                ${showPrices ? `<input type="number" class="prop-toy-price" min="0" step="0.01" inputmode="decimal" placeholder="${isGift ? 'Brinde' : 'R$'}" value="${unitPrice}" ${isGift ? 'disabled' : ''} data-toy-id="${toy.id}" data-action="price">` : ''}
                             ` : `
                                 <button type="button" class="btn-confirm" data-toy-id="${toy.id}" data-action="add" style="padding:6px 14px;border-radius:999px;background:linear-gradient(135deg,#4f46e5,#a855f7);color:#fff;border:none;cursor:pointer;font-weight:700;font-size:0.82rem;">
                                     <i class="fas fa-plus"></i>
                                 </button>
                             `}
                         </div>
+                        ${isSelected ? `
+                            <div class="prop-toy-extras">
+                                <button type="button" class="prop-gift-toggle ${isGift ? 'is-gift' : ''}" data-action="toggle-gift" data-toy-id="${toy.id}" title="Marcar este item como brinde/cortesia">
+                                    <i class="fas fa-gift"></i> ${isGift ? 'Brinde ✓' : 'Brinde'}
+                                </button>
+                                <input type="text" class="prop-toy-spec" maxlength="240" placeholder="Especificidade (opc. — ex.: sem açúcar e monitor)" value="${escapeHtml(spec)}" data-toy-id="${toy.id}" data-action="spec">
+                            </div>
+                        ` : ''}
                     </div>
                 `;
             }).join('');
@@ -4045,8 +4112,18 @@
             if (action === 'add') {
                 propSelections.set(toyId, {
                     quantity: 1,
-                    unitPrice: toy.defaultPrice ?? null
+                    unitPrice: toy.defaultPrice ?? null,
+                    isGift: false,
+                    specification: ''
                 });
+            } else if (action === 'toggle-gift' && current) {
+                current.isGift = !current.isGift;
+                if (current.isGift) {
+                    current._prevUnitPrice = current.unitPrice;
+                    current.unitPrice = 0;
+                } else {
+                    current.unitPrice = current._prevUnitPrice ?? (toy.defaultPrice ?? null);
+                }
             } else if (action === 'inc' && current) {
                 if (current.quantity < toy.quantity) current.quantity++;
             } else if (action === 'dec' && current) {
@@ -4079,6 +4156,12 @@
                 }
                 refreshSelectedSummary();
                 refreshValuesBlock();
+            } else if (target.dataset.action === 'spec') {
+                const toyId = parseFloat(target.dataset.toyId);
+                const cur = propSelections.get(toyId);
+                if (cur) {
+                    cur.specification = target.value;
+                }
             }
         });
 
@@ -4106,7 +4189,7 @@
             const items = [];
             propSelections.forEach((sel, toyId) => {
                 const toy = allToys.find(t => t.id === toyId);
-                if (toy) items.push({ ...toy, _quantity: sel.quantity, _unitPrice: sel.unitPrice });
+                if (toy) items.push({ ...toy, _quantity: sel.quantity, _unitPrice: sel.unitPrice, _isGift: !!sel.isGift, _specification: (sel.specification || '').trim() });
             });
             const { subtotal, total, desconto } = calcProposalFinancials();
             const tpl = propTemplatesCache.find(t => t.id === propTemplateSelect.value);
@@ -4123,10 +4206,15 @@
             if (tpl) lines.push(`<p class="prop-preview-line"><strong>Template:</strong> ${escapeHtml(tpl.nome)}</p>`);
 
             const itemsList = items.map(it => {
-                const priceLine = showPrices && it._unitPrice != null
-                    ? ` — ${formatBRLProp(it._unitPrice * it._quantity)}`
+                const priceLine = it._isGift
+                    ? ' — <strong style="color:#059669;">🎁 Brinde</strong>'
+                    : (showPrices && it._unitPrice != null
+                        ? ` — ${formatBRLProp(it._unitPrice * it._quantity)}`
+                        : '');
+                const specLine = it._specification
+                    ? ` <span style="color:#64748b;font-size:0.85em;">(${escapeHtml(it._specification)})</span>`
                     : '';
-                return `<li>• ${escapeHtml(it.name)} (×${it._quantity})${priceLine}</li>`;
+                return `<li>• ${escapeHtml(it.name)} (×${it._quantity})${specLine}${priceLine}</li>`;
             }).join('');
             lines.push(`<ul class="prop-preview-items">${itemsList}</ul>`);
 
@@ -4148,7 +4236,9 @@
                 items.push({
                     toyId,
                     quantity: sel.quantity,
-                    unitPrice: showPrices ? sel.unitPrice : null
+                    unitPrice: showPrices ? (sel.isGift ? 0 : sel.unitPrice) : null,
+                    isGift: !!sel.isGift,
+                    specification: (sel.specification || '').trim() || null
                 });
             });
 

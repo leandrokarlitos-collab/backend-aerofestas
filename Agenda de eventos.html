@@ -2896,6 +2896,16 @@
                                 <button type="button" id="add-toy-to-event-btn"
                                     class="col-span-2 py-2 border border-transparent bg-indigo-500 text-white shrink-0 rounded-md hover:bg-indigo-600 font-medium">Add</button>
                             </div>
+                            <div class="mt-2 flex flex-col sm:flex-row sm:items-center gap-2">
+                                <label class="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-emerald-50 border border-emerald-200 cursor-pointer select-none shrink-0" title="Marca este item como cortesia/brinde (valor R$ 0,00 exibido como Brinde)">
+                                    <input type="checkbox" id="toy-is-gift-modal" class="w-4 h-4 accent-emerald-600">
+                                    <span class="text-xs font-semibold text-emerald-800"><i class="fas fa-gift mr-1 text-emerald-600"></i>Item de brinde</span>
+                                </label>
+                                <input type="text" id="toy-spec-modal" maxlength="240"
+                                    placeholder="Especificidade (opc. — ex.: sem açúcar e monitor)"
+                                    class="form-input flex-1 w-full px-2.5 py-1.5 rounded-md text-xs"
+                                    title="Detalhe específico deste item (aparece no link de cadastro, contrato e O.S.)">
+                            </div>
                             <div class="grid grid-cols-12 gap-2 mt-2 items-end bg-indigo-50/50 border border-indigo-100 rounded-md p-2">
                                 <div class="col-span-12 sm:col-span-5 flex items-center gap-1.5 text-xs text-indigo-800 font-medium">
                                     <i class="fas fa-clock text-indigo-500"></i>
@@ -2930,6 +2940,16 @@
                                 <input type="number" id="external-rental-cost" min="0" step="0.01" placeholder="Custo total R$" class="form-input col-span-8 sm:col-span-4 px-2 py-2 rounded-md text-sm" title="Custo total pago ao terceiro (despesa no Financeiro)">
                                 <input type="number" id="external-rental-price" min="0" step="0.01" placeholder="Valor da locação R$" class="form-input col-span-8 sm:col-span-4 px-2 py-2 rounded-md text-sm" title="Valor da locação cobrado do cliente final no orçamento">
                                 <button type="button" id="add-external-rental-btn" class="col-span-4 sm:col-span-2 bg-amber-500 text-white shrink-0 rounded-md hover:bg-amber-600 text-sm font-semibold">Add</button>
+                            </div>
+                            <div class="mt-2 flex flex-col sm:flex-row sm:items-center gap-2">
+                                <label class="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-emerald-50 border border-emerald-200 cursor-pointer select-none shrink-0" title="Envia como brinde ao cliente (valor cobrado R$ 0,00; o custo pago ao terceiro continua no Financeiro)">
+                                    <input type="checkbox" id="external-rental-is-gift" class="w-4 h-4 accent-emerald-600">
+                                    <span class="text-xs font-semibold text-emerald-800"><i class="fas fa-gift mr-1 text-emerald-600"></i>Brinde para o cliente</span>
+                                </label>
+                                <input type="text" id="external-rental-spec" maxlength="240"
+                                    placeholder="Especificidade (opc. — ex.: sem açúcar e monitor)"
+                                    class="form-input flex-1 w-full px-2.5 py-1.5 rounded-md text-xs"
+                                    title="Detalhe específico deste item (aparece na O.S. e no contrato)">
                             </div>
                             <div class="grid grid-cols-12 gap-2 mt-2 items-center bg-amber-50/50 border border-amber-100 rounded-md p-2">
                                 <span class="col-span-12 sm:col-span-5 text-xs text-amber-800 font-medium"><i class="fas fa-clock text-amber-500 mr-1"></i>Horário específico <span class="font-normal text-gray-500">(opcional)</span></span>
@@ -3437,6 +3457,17 @@
                         </div>
                         <button type="button" id="link-add-toy-btn" class="col-span-2 py-2 border border-transparent bg-indigo-500 text-white rounded-md hover:bg-indigo-600 text-sm font-bold">+</button>
                     </div>
+                    <div class="mt-2 flex flex-col sm:flex-row sm:items-center gap-2">
+                        <label class="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-emerald-50 border border-emerald-200 cursor-pointer select-none shrink-0" title="Marca este item como cortesia/brinde (exibido como Brinde em vez de R$ 0,00)">
+                            <input type="checkbox" id="link-toy-is-gift" class="w-4 h-4 accent-emerald-600">
+                            <span class="text-xs font-semibold text-emerald-800"><i class="fas fa-gift mr-1 text-emerald-600"></i>Item de brinde</span>
+                        </label>
+                        <input type="text" id="link-toy-spec" maxlength="240"
+                            placeholder="Especificidade (opc. — ex.: sem açúcar e monitor)"
+                            class="form-input flex-1 w-full px-2.5 py-1.5 rounded-md text-xs"
+                            title="Aparece para o cliente no link de cadastro, no contrato e na O.S.">
+                    </div>
+                    <p class="text-[11px] text-gray-400 mt-1">A especificidade do item aparece para o cliente no link, no contrato e na O.S.</p>
                     <div class="grid grid-cols-12 gap-2 mt-2 items-end bg-indigo-50/50 border border-indigo-100 rounded-md p-2">
                         <div class="col-span-12 sm:col-span-5 flex items-center gap-1 text-xs text-indigo-800 font-medium">
                             <i class="fas fa-clock text-indigo-500"></i>
@@ -3507,6 +3538,18 @@
                         <p class="text-xs text-gray-400">Entra na <strong>CLÁUSULA QUARTA</strong> do contrato que o cliente assina — cada linha vira um item. A entrada acima já é descrita sozinha; não repita aqui.</p>
                         <span id="link-payment-counter" class="text-xs text-gray-400 tabular-nums shrink-0">0/800</span>
                     </div>
+                </div>
+
+                <!-- Observações gerais (INTERNO — só equipe / O.S.) -->
+                <div class="mb-3">
+                    <label for="link-event-observations" class="block text-sm font-medium text-gray-700 mb-1">
+                        <i class="fas fa-sticky-note mr-1 text-amber-500"></i>Observações gerais
+                        <span class="text-xs font-normal text-gray-400">(opcional — só para a equipe / O.S.)</span>
+                    </label>
+                    <textarea id="link-event-observations" rows="2"
+                        class="form-input w-full px-3 py-2 rounded-md text-sm resize-none"
+                        placeholder="Ex.: montagem no 2º andar, levar extensão extra, avisar na portaria..."></textarea>
+                    <p class="text-xs text-gray-400 mt-1">Recado interno: salva nas Observações Gerais da Agenda e sai na Ordem de Serviço. Não aparece para o cliente nem no contrato.</p>
                 </div>
 
                 <!-- Totais -->
@@ -3832,12 +3875,38 @@
             const toySelectModalEl = document.getElementById('toy-select-modal');
             const addToyToEventBtn = document.getElementById('add-toy-to-event-btn');
 
-            // Sincroniza em tempo real Quantidade × Valor unitário ↔ Valor total
-            const bindToyPriceSync = ({ qtyEl, unitEl, totalEl }) => {
+            // Sincroniza em tempo real Quantidade × Valor unitário ↔ Valor total (com suporte opcional a Brinde)
+            const bindToyPriceSync = ({ qtyEl, unitEl, totalEl, giftEl = null }) => {
                 if (!qtyEl || !unitEl || !totalEl) {
-                    return { reset: () => {}, resolveUnitPrice: () => NaN };
+                    return { reset: () => {}, setGift: () => {}, isGift: () => false, resolveUnitPrice: () => NaN };
                 }
                 let lastEdited = 'unit';
+                const unitDefaultPlaceholder = unitEl.getAttribute('placeholder') || 'Unitário R$';
+                const totalDefaultPlaceholder = totalEl.getAttribute('placeholder') || 'Total R$';
+
+                const applyGiftState = (checked) => {
+                    const isGift = !!checked;
+                    if (giftEl) giftEl.checked = isGift;
+                    unitEl.disabled = isGift;
+                    totalEl.disabled = isGift;
+                    if (isGift) {
+                        unitEl.value = '';
+                        totalEl.value = '';
+                        unitEl.placeholder = 'Brinde';
+                        totalEl.placeholder = 'Brinde';
+                        unitEl.classList.add('bg-emerald-50', 'text-emerald-700', 'font-semibold');
+                        totalEl.classList.add('bg-emerald-50', 'text-emerald-700', 'font-semibold');
+                    } else {
+                        unitEl.placeholder = unitDefaultPlaceholder;
+                        totalEl.placeholder = totalDefaultPlaceholder;
+                        unitEl.classList.remove('bg-emerald-50', 'text-emerald-700', 'font-semibold');
+                        totalEl.classList.remove('bg-emerald-50', 'text-emerald-700', 'font-semibold');
+                    }
+                };
+
+                if (giftEl) {
+                    giftEl.addEventListener('change', () => applyGiftState(giftEl.checked));
+                }
 
                 const formatCalcValue = (num) => {
                     const rounded = Math.round(num * 100) / 100;
@@ -3852,6 +3921,7 @@
                 };
 
                 const syncFromUnit = () => {
+                    if (giftEl?.checked) return;
                     const raw = String(unitEl.value ?? '').trim();
                     if (raw === '') {
                         totalEl.value = '';
@@ -3865,6 +3935,7 @@
                 };
 
                 const syncFromTotal = () => {
+                    if (giftEl?.checked) return;
                     const raw = String(totalEl.value ?? '').trim();
                     if (raw === '') {
                         unitEl.value = '';
@@ -3901,10 +3972,14 @@
                     reset: () => {
                         lastEdited = 'unit';
                         qtyEl.value = '1';
+                        applyGiftState(false);
                         unitEl.value = '';
                         totalEl.value = '';
                     },
+                    setGift: (val) => applyGiftState(!!val),
+                    isGift: () => !!giftEl?.checked,
                     resolveUnitPrice: (qty) => {
+                        if (giftEl?.checked) return 0;
                         const unitRaw = String(unitEl.value ?? '').trim();
                         if (unitRaw !== '') {
                             return parseFloat(unitRaw);
@@ -3922,14 +3997,54 @@
             const eventToyPriceSync = bindToyPriceSync({
                 qtyEl: document.getElementById('toy-quantity-modal'),
                 unitEl: document.getElementById('toy-price-modal'),
-                totalEl: document.getElementById('toy-total-price-modal')
+                totalEl: document.getElementById('toy-total-price-modal'),
+                giftEl: document.getElementById('toy-is-gift-modal')
             });
 
             const linkToyPriceSync = bindToyPriceSync({
                 qtyEl: document.getElementById('link-toy-qty'),
                 unitEl: document.getElementById('link-toy-price'),
-                totalEl: document.getElementById('link-toy-total-price')
+                totalEl: document.getElementById('link-toy-total-price'),
+                giftEl: document.getElementById('link-toy-is-gift')
             });
+
+            const syncExternalRentalGiftUI = (checked) => {
+                const giftCb = document.getElementById('external-rental-is-gift');
+                const priceInput = document.getElementById('external-rental-price');
+                const isGift = checked !== undefined ? !!checked : !!giftCb?.checked;
+                if (giftCb) giftCb.checked = isGift;
+                if (!priceInput) return;
+                priceInput.disabled = isGift;
+                if (isGift) {
+                    priceInput.value = '';
+                    priceInput.placeholder = 'Brinde';
+                    priceInput.classList.add('bg-emerald-50', 'text-emerald-700', 'font-semibold');
+                } else {
+                    priceInput.placeholder = 'Valor da locação R$';
+                    priceInput.classList.remove('bg-emerald-50', 'text-emerald-700', 'font-semibold');
+                }
+            };
+            document.getElementById('external-rental-is-gift')?.addEventListener('change', (e) => {
+                syncExternalRentalGiftUI(e.target.checked);
+            });
+
+            const normalizeItemSpec = (raw) => {
+                const s = String(raw ?? '').replace(/\r\n?/g, ' ').replace(/\s+/g, ' ').trim();
+                return s || null;
+            };
+
+            const renderGiftBadge = () =>
+                '<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold"><i class="fas fa-gift text-[10px]"></i>Brinde</span>';
+
+            const formatItemDetailsParen = (item, timeStyle = 'short') => {
+                const parts = [];
+                const spec = normalizeItemSpec(item?.specification);
+                if (spec) parts.push(spec);
+                const timeFmt = EventReservations.formatItemTimeWindow(item, timeStyle);
+                if (timeFmt) parts.push(timeFmt);
+                if (item?.isGift) parts.push('brinde');
+                return parts.length ? ` (${parts.join('; ')})` : '';
+            };
             const discountTypeEl = document.getElementById('discount-type');
             const discountValueEl = document.getElementById('discount-value');
             // INÍCIO DA MODIFICAÇÃO: Novos Elementos
@@ -5995,8 +6110,9 @@
             };
 
             // === Helpers para itens/valores por dia (eventos multi-dia) ===
-            // Soma o subtotal (brinquedos) de uma lista de itens (aceita {price|valor, quantity}).
+            // Soma o subtotal (brinquedos) de uma lista de itens (aceita {price|valor, quantity, isGift}).
             const subtotalOfItems = (items) => (items || []).reduce((acc, i) => {
+                if (i && i.isGift) return acc;
                 const price = (i.price !== undefined && i.price !== null) ? Number(i.price) : (Number(i.valor) || 0);
                 return acc + price * (i.quantity || 1);
             }, 0);
@@ -6017,9 +6133,9 @@
                 return basePerDaySubtotal;
             };
 
-            // Valor da locação externa cobrado do cliente final (retrocompatível: se price for nulo, usa cost).
+            // Valor da locação externa cobrado do cliente final (brinde = 0; retrocompatível: se price for nulo, usa cost).
             const externalRentalClientPrice = (r) => {
-                if (!r) return 0;
+                if (!r || r.isGift) return 0;
                 if (r.price !== undefined && r.price !== null && r.price !== '' && !Number.isNaN(Number(r.price))) {
                     return Number(r.price);
                 }
@@ -6963,7 +7079,14 @@
                             const itemTimeBadge = itemTimeFmt
                                 ? ` <span class="ml-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-semibold tabular-nums"><i class="fas fa-clock text-[9px]"></i>${escHtml(itemTimeFmt)}</span>`
                                 : '';
-                            toysHtml += `<li class="font-semibold text-gray-700">${toyName}${quantityText}${itemTimeBadge}</li>`;
+                            const itemGiftBadge = item.isGift
+                                ? ` <span class="ml-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold"><i class="fas fa-gift text-[9px]"></i>Brinde</span>`
+                                : '';
+                            const itemSpec = normalizeItemSpec(item.specification);
+                            const itemSpecHtml = itemSpec
+                                ? `<span class="block text-xs font-normal text-gray-500 pl-4 mt-0.5"><i class="fas fa-tag text-[9px] text-amber-500 mr-1"></i>${escHtml(itemSpec)}</span>`
+                                : '';
+                            toysHtml += `<li class="font-semibold text-gray-700">${escHtml(toyName)}${quantityText}${itemGiftBadge}${itemTimeBadge}${itemSpecHtml}</li>`;
                         });
 
                         if (!dayHasItemOverride && Array.isArray(event.externalRentals) && event.externalRentals.length > 0) {
@@ -6974,7 +7097,14 @@
                                 const extTimeBadge = extTimeFmt
                                     ? ` <span class="ml-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-semibold tabular-nums"><i class="fas fa-clock text-[9px]"></i>${escHtml(extTimeFmt)}</span>`
                                     : '';
-                                toysHtml += `<li class="font-semibold text-amber-700"><i class="fas fa-truck-arrow-right text-amber-500 text-xs mr-1"></i>${escHtml(r.description || 'Locação externa')}${qtyTxt}${extTimeBadge}</li>`;
+                                const extGiftBadge = r.isGift
+                                    ? ` <span class="ml-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold"><i class="fas fa-gift text-[9px]"></i>Brinde</span>`
+                                    : '';
+                                const extSpec = normalizeItemSpec(r.specification);
+                                const extSpecHtml = extSpec
+                                    ? `<span class="block text-xs font-normal text-amber-700/80 pl-4 mt-0.5"><i class="fas fa-tag text-[9px] text-amber-500 mr-1"></i>${escHtml(extSpec)}</span>`
+                                    : '';
+                                toysHtml += `<li class="font-semibold text-amber-700"><i class="fas fa-truck-arrow-right text-amber-500 text-xs mr-1"></i>${escHtml(r.description || 'Locação externa')}${qtyTxt}${extGiftBadge}${extTimeBadge}${extSpecHtml}</li>`;
                             });
                         }
 
@@ -7702,22 +7832,29 @@
                         const toyCatalogue = toys.find(t => t.id === eventToy.id);
                         const toyName = toyCatalogue ? toyCatalogue.name : (eventToy.name || 'Brinquedo');
 
-                        const toyPrice = (eventToy.price !== undefined && eventToy.price !== null) ? eventToy.price : (eventToy.valor || 0);
+                        const isGift = !!eventToy.isGift;
+                        const toyPrice = isGift ? 0 : ((eventToy.price !== undefined && eventToy.price !== null) ? eventToy.price : (eventToy.valor || 0));
                         const qty = eventToy.quantity || 1;
-                        const priceDisplay = qty > 1
-                            ? `${formatCurrency(toyPrice)} un. · Total: <strong>${formatCurrency(toyPrice * qty)}</strong>`
-                            : formatCurrency(toyPrice);
+                        const priceDisplay = isGift
+                            ? renderGiftBadge()
+                            : (qty > 1
+                                ? `${formatCurrency(toyPrice)} un. · Total: <strong>${formatCurrency(toyPrice * qty)}</strong>`
+                                : formatCurrency(toyPrice));
                         const timeFmt = EventReservations.formatItemTimeWindow(eventToy, 'compact');
                         const timeBadge = timeFmt
                             ? `<span class="inline-flex items-center gap-1 ml-1.5 px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-xs font-semibold tabular-nums"><i class="fas fa-clock text-[10px]"></i>${escHtml(timeFmt)}</span>`
                             : '';
+                        const spec = normalizeItemSpec(eventToy.specification);
+                        const specLine = spec
+                            ? `<span class="block text-xs text-slate-600 mt-0.5"><i class="fas fa-tag text-[10px] text-amber-500 mr-1"></i>${escHtml(spec)}</span>`
+                            : '';
 
                         const itemEl = document.createElement('div');
-                        itemEl.className = 'flex justify-between items-center bg-gray-100 p-2 rounded-md text-sm gap-2';
+                        itemEl.className = `flex justify-between items-center ${isGift ? 'bg-emerald-50/70 border border-emerald-200' : 'bg-gray-100'} p-2 rounded-md text-sm gap-2`;
                         itemEl.innerHTML = `
-                            <span class="min-w-0">${escHtml(toyName)} (x${qty}) — ${priceDisplay}${timeBadge}</span>
+                            <span class="min-w-0">${escHtml(toyName)} (x${qty}) — ${priceDisplay}${timeBadge}${specLine}</span>
                             <span class="flex items-center gap-2 shrink-0">
-                                <button type="button" data-idx="${idx}" class="edit-toy-from-event-btn text-indigo-600 hover:text-indigo-800" title="Editar brinquedo / horário"><i class="fas fa-pen text-xs"></i></button>
+                                <button type="button" data-idx="${idx}" class="edit-toy-from-event-btn text-indigo-600 hover:text-indigo-800" title="Editar brinquedo / especificidade / horário"><i class="fas fa-pen text-xs"></i></button>
                                 <button type="button" data-idx="${idx}" class="remove-toy-from-event-btn text-red-500 hover:text-red-700" title="Remover"><i class="fas fa-times"></i></button>
                             </span>
                         `;
@@ -7732,19 +7869,22 @@
                         toySelectModalEl.value = String(item.id);
                         const qtyEl = document.getElementById('toy-quantity-modal');
                         const priceEl = document.getElementById('toy-price-modal');
+                        const specEl = document.getElementById('toy-spec-modal');
                         const stEl = document.getElementById('toy-start-time-modal');
                         const etEl = document.getElementById('toy-end-time-modal');
                         if (qtyEl) qtyEl.value = String(item.quantity || 1);
-                        if (priceEl) {
+                        eventToyPriceSync.setGift(!!item.isGift);
+                        if (!item.isGift && priceEl) {
                             priceEl.value = String(Number(item.price ?? item.valor ?? 0));
                             priceEl.dispatchEvent(new Event('input'));
                         }
+                        if (specEl) specEl.value = item.specification || '';
                         if (stEl) stEl.value = item.startTime || '';
                         if (etEl) etEl.value = item.endTime || '';
                         toysForCurrentEvent.splice(i, 1);
                         renderSelectedToysInModal();
                         updateFinalPrice();
-                        stEl?.focus();
+                        (specEl || stEl)?.focus();
                     });
                 });
                 listEl.querySelectorAll('.remove-toy-from-event-btn').forEach(btn => {
@@ -7772,13 +7912,21 @@
                     const itemEl = document.createElement('div');
                     itemEl.className = 'flex justify-between items-center bg-amber-50 border border-amber-200 p-2 rounded-md text-sm gap-2';
                     const supplierTag = r.supplier ? ` · ${r.supplier}` : '';
+                    const isGift = !!r.isGift;
                     const clientVal = externalRentalClientPrice(r);
                     const timeFmt = EventReservations.formatItemTimeWindow(r, 'compact');
                     const timeBadge = timeFmt
                         ? ` <span class="inline-flex items-center gap-1 ml-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-xs font-semibold tabular-nums"><i class="fas fa-clock text-[10px]"></i>${escHtml(timeFmt)}</span>`
                         : '';
+                    const spec = normalizeItemSpec(r.specification);
+                    const specLine = spec
+                        ? `<span class="block text-xs text-amber-900/80 mt-0.5"><i class="fas fa-tag text-[10px] text-amber-600 mr-1"></i>${escHtml(spec)}</span>`
+                        : '';
+                    const clientPriceHtml = isGift
+                        ? renderGiftBadge()
+                        : `<strong class="text-amber-800">Locação: ${formatCurrency(clientVal)}</strong>`;
                     itemEl.innerHTML = `
-                        <span class="min-w-0"><i class="fas fa-truck-arrow-right text-amber-500 mr-1"></i><strong>${escHtml(r.description)}</strong>${escHtml(supplierTag)} (x${r.quantity || 1}) — <span class="text-xs text-gray-600">Custo: ${formatCurrency(r.cost || 0)}</span> · <strong class="text-amber-800">Locação: ${formatCurrency(clientVal)}</strong>${timeBadge}</span>
+                        <span class="min-w-0"><i class="fas fa-truck-arrow-right text-amber-500 mr-1"></i><strong>${escHtml(r.description)}</strong>${escHtml(supplierTag)} (x${r.quantity || 1}) — <span class="text-xs text-gray-600">Custo: ${formatCurrency(r.cost || 0)}</span> · ${clientPriceHtml}${timeBadge}${specLine}</span>
                         <span class="flex items-center gap-2 shrink-0">
                             <button type="button" data-idx="${idx}" class="edit-external-rental-btn text-amber-700 hover:text-amber-900" title="Editar locação externa"><i class="fas fa-pen text-xs"></i></button>
                             <button type="button" data-idx="${idx}" class="remove-external-rental-btn text-red-500 hover:text-red-700" title="Remover"><i class="fas fa-times"></i></button>
@@ -7795,7 +7943,12 @@
                         document.getElementById('external-rental-supplier').value = item.supplier || '';
                         document.getElementById('external-rental-quantity').value = String(item.quantity || 1);
                         document.getElementById('external-rental-cost').value = String(Number(item.cost) || 0);
-                        document.getElementById('external-rental-price').value = String(externalRentalClientPrice(item));
+                        syncExternalRentalGiftUI(!!item.isGift);
+                        if (!item.isGift) {
+                            document.getElementById('external-rental-price').value = String(externalRentalClientPrice(item));
+                        }
+                        const specEl = document.getElementById('external-rental-spec');
+                        if (specEl) specEl.value = item.specification || '';
                         const stEl = document.getElementById('external-rental-start-time');
                         const etEl = document.getElementById('external-rental-end-time');
                         if (stEl) stEl.value = item.startTime || '';
@@ -7803,7 +7956,7 @@
                         externalRentalsForCurrentEvent.splice(i, 1);
                         renderSelectedExternalRentals();
                         updateFinalPrice();
-                        document.getElementById('external-rental-price')?.focus();
+                        (item.isGift ? specEl : document.getElementById('external-rental-price'))?.focus();
                     });
                 });
                 listEl.querySelectorAll('.remove-external-rental-btn').forEach(btn => {
@@ -7823,6 +7976,8 @@
                 const qty = document.getElementById('external-rental-quantity');
                 const cost = document.getElementById('external-rental-cost');
                 const price = document.getElementById('external-rental-price');
+                const giftCb = document.getElementById('external-rental-is-gift');
+                const specEl = document.getElementById('external-rental-spec');
                 const stEl = document.getElementById('external-rental-start-time');
                 const etEl = document.getElementById('external-rental-end-time');
 
@@ -7830,7 +7985,9 @@
                 const supplier = (sup.value || '').trim() || null;
                 const quantity = parseInt(qty.value, 10) || 1;
                 const costVal = parseFloat(cost.value);
-                const priceVal = parseFloat(price.value);
+                const isGift = !!giftCb?.checked;
+                const priceVal = isGift ? 0 : parseFloat(price.value);
+                const specification = normalizeItemSpec(specEl?.value);
 
                 if (!description) {
                     showToast('Informe a descrição da locação externa.', true);
@@ -7842,8 +7999,8 @@
                     cost.focus();
                     return;
                 }
-                if (isNaN(priceVal) || priceVal < 0) {
-                    showToast('Informe o valor da locação cobrado do cliente no orçamento.', true);
+                if (!isGift && (isNaN(priceVal) || priceVal < 0)) {
+                    showToast('Informe o valor da locação cobrado do cliente (ou marque como brinde).', true);
                     price.focus();
                     return;
                 }
@@ -7856,6 +8013,7 @@
 
                 externalRentalsForCurrentEvent.push({
                     description, supplier, quantity, cost: costVal, price: priceVal,
+                    isGift, specification,
                     startTime: win.startTime, endTime: win.endTime
                 });
                 renderSelectedExternalRentals();
@@ -7866,7 +8024,9 @@
                 sup.value = '';
                 qty.value = '1';
                 cost.value = '';
+                syncExternalRentalGiftUI(false);
                 price.value = '';
+                if (specEl) specEl.value = '';
                 if (stEl) stEl.value = '';
                 if (etEl) etEl.value = '';
                 desc.focus();
@@ -7887,6 +8047,7 @@
             // Modelo: SÓ AS ATRAÇÕES multiplicam pelo nº de dias; frete e locações externas contam uma vez.
             const computeEventPricing = () => {
                 const perDaySubtotal = toysForCurrentEvent.reduce((acc, toy) => {
+                    if (toy.isGift) return acc;
                     const price = (toy.price !== undefined && toy.price !== null) ? toy.price : (toy.valor || 0);
                     return acc + (price * (toy.quantity || 1));
                 }, 0);
@@ -8754,7 +8915,9 @@
             const itemsForSave = (event) => (event.items || event.toys || []).map(i => ({
                 id: i.toyId || (i.toy && i.toy.id) || i.id,
                 quantity: i.quantity || 1,
-                price: i.price,
+                price: i.isGift ? 0 : i.price,
+                isGift: !!i.isGift,
+                specification: i.specification || null,
                 startTime: i.startTime || null,
                 endTime: i.endTime || null
             }));
@@ -8764,6 +8927,8 @@
                 quantity: r.quantity || 1,
                 cost: Number(r.cost) || 0,
                 price: externalRentalClientPrice(r),
+                isGift: !!r.isGift,
+                specification: r.specification || null,
                 startTime: r.startTime || null,
                 endTime: r.endTime || null
             }));
@@ -10449,7 +10614,9 @@
                 const dayItems = toysForCurrentEvent.map(t => ({
                     id: t.id,
                     quantity: t.quantity,
-                    price: t.price,
+                    price: t.isGift ? 0 : t.price,
+                    ...(t.isGift ? { isGift: true } : {}),
+                    ...(t.specification ? { specification: t.specification } : {}),
                     ...(t.startTime && t.endTime ? { startTime: t.startTime, endTime: t.endTime } : {})
                 }));
                 if (dayItems.length === 0) {
@@ -10629,7 +10796,9 @@
                     items: toysForCurrentEvent.map(t => ({
                         id: t.id,
                         quantity: t.quantity,
-                        price: t.price,
+                        price: t.isGift ? 0 : t.price,
+                        isGift: !!t.isGift,
+                        specification: t.specification || null,
                         startTime: t.startTime || null,
                         endTime: t.endTime || null
                     })),
@@ -10642,6 +10811,8 @@
                         quantity: r.quantity || 1,
                         cost: Number(r.cost) || 0,
                         price: externalRentalClientPrice(r),
+                        isGift: !!r.isGift,
+                        specification: r.specification || null,
                         startTime: r.startTime || null,
                         endTime: r.endTime || null
                     })),
@@ -11003,7 +11174,9 @@
                         id: toyId,
                         name: catalogToy?.name || item.toy?.name || item.name || 'Brinquedo',
                         quantity: parseInt(item.quantity, 10) || 1,
-                        price: parseFloat(item.price ?? item.valor ?? 0) || 0,
+                        price: item.isGift ? 0 : (parseFloat(item.price ?? item.valor ?? 0) || 0),
+                        isGift: !!item.isGift,
+                        specification: item.specification || null,
                         startTime: item.startTime || null,
                         endTime: item.endTime || null
                     });
@@ -11017,6 +11190,8 @@
                         quantity: parseInt(r.quantity, 10) || 1,
                         cost: parseFloat(r.cost) || 0,
                         price: externalRentalClientPrice(r),
+                        isGift: !!r.isGift,
+                        specification: r.specification || null,
                         startTime: r.startTime || null,
                         endTime: r.endTime || null
                     }))
@@ -11173,7 +11348,8 @@
                 setMunicipalityForm('municipality-status', eventToEdit, !!dayEditContext);
                 // Limpa campos do form de brinquedos e locação externa
                 eventToyPriceSync.reset();
-                ['toy-start-time-modal', 'toy-end-time-modal', 'external-rental-desc', 'external-rental-supplier', 'external-rental-cost', 'external-rental-price', 'external-rental-start-time', 'external-rental-end-time'].forEach(id => {
+                syncExternalRentalGiftUI(false);
+                ['toy-spec-modal', 'toy-start-time-modal', 'toy-end-time-modal', 'external-rental-desc', 'external-rental-supplier', 'external-rental-cost', 'external-rental-price', 'external-rental-spec', 'external-rental-start-time', 'external-rental-end-time'].forEach(id => {
                     const el = document.getElementById(id);
                     if (el) el.value = '';
                 });
@@ -11248,7 +11424,9 @@
                             id: item.toyId || item.toy?.id || item.id,
                             name: item.toy?.name || item.name || 'Brinquedo',
                             quantity: item.quantity || 1,
-                            price: parseFloat(item.price || item.valor || 0),
+                            price: item.isGift ? 0 : parseFloat(item.price || item.valor || 0),
+                            isGift: !!item.isGift,
+                            specification: item.specification || null,
                             startTime: item.startTime || null,
                             endTime: item.endTime || null
                         }));
@@ -11257,7 +11435,9 @@
                             id: t.id || t.toyId,
                             name: t.name,
                             quantity: t.quantity || 1,
-                            price: parseFloat(t.price || t.valor || 0),
+                            price: t.isGift ? 0 : parseFloat(t.price || t.valor || 0),
+                            isGift: !!t.isGift,
+                            specification: t.specification || null,
                             startTime: t.startTime || null,
                             endTime: t.endTime || null
                         }));
@@ -11272,6 +11452,8 @@
                             quantity: parseInt(r.quantity) || 1,
                             cost: parseFloat(r.cost) || 0,
                             price: externalRentalClientPrice(r),
+                            isGift: !!r.isGift,
+                            specification: r.specification || null,
                             startTime: r.startTime || null,
                             endTime: r.endTime || null
                         }));
@@ -11381,7 +11563,9 @@
                                 id: i.id || i.toyId,
                                 name: toy ? toy.name : (i.name || 'Brinquedo'),
                                 quantity: i.quantity || 1,
-                                price: Number(i.price) || 0,
+                                price: i.isGift ? 0 : (Number(i.price) || 0),
+                                isGift: !!i.isGift,
+                                specification: i.specification || null,
                                 startTime: i.startTime || null,
                                 endTime: i.endTime || null
                             };
@@ -11552,13 +11736,16 @@
                     const toy = toys.find(t => t.id === toyId);
 
                     const quantity = eventToy.quantity || 1;
+                    const isGift = !!eventToy.isGift;
                     // Usa o preço salvo no EventItem (específico desta locação)
-                    const unitPrice = (eventToy.price !== undefined && eventToy.price !== null) ? parseFloat(eventToy.price) : (eventToy.valor ? parseFloat(eventToy.valor) : 0);
+                    const unitPrice = isGift ? 0 : ((eventToy.price !== undefined && eventToy.price !== null) ? parseFloat(eventToy.price) : (eventToy.valor ? parseFloat(eventToy.valor) : 0));
 
                     return {
                         name: toy ? toy.name : 'Brinquedo Removido',
                         quantity: quantity,
                         price: unitPrice * quantity,
+                        isGift,
+                        specification: normalizeItemSpec(eventToy.specification),
                         timeLabel: EventReservations.formatItemTimeWindow(eventToy, 'short')
                     };
                 });
@@ -11569,6 +11756,8 @@
                         name: r.description || 'Equipamento',
                         quantity: r.quantity || 1,
                         price: externalRentalClientPrice(r),
+                        isGift: !!r.isGift,
+                        specification: normalizeItemSpec(r.specification),
                         timeLabel: EventReservations.formatItemTimeWindow(r, 'short')
                     });
                 });
@@ -11596,10 +11785,10 @@
                 <tbody>
                     ${toyData.map(item => `
                         <tr>
-                            <td>${item.name} (x${item.quantity})</td>
+                            <td>${escHtml(item.name)} (x${item.quantity})${item.isGift && hidePrices ? ' <span>[BRINDE]</span>' : ''}${item.specification ? `<div style="font-size:8px;font-weight:normal;margin-top:1px;">Espec.: ${escHtml(item.specification)}</div>` : ''}</td>
                             ${osHasItemTimes ? `<td><strong>${item.timeLabel || 'Evento'}</strong></td>` : ''}
                             <td style="border-bottom: 1px dotted #000;">${escalaCell}</td>
-                            ${!hidePrices ? `<td style="text-align: right;">${formatCurrency(item.price)}</td>` : ''}
+                            ${!hidePrices ? `<td style="text-align: right;">${item.isGift ? '<strong>Brinde</strong>' : formatCurrency(item.price)}</td>` : ''}
                         </tr>
                     `).join('')}
                 </tbody>
@@ -12073,13 +12262,11 @@
                     const toy = toys.find(t => t.id === toyId);
                     if (!toy) return null;
                     const quantityText = eventToy.quantity > 1 ? ` (x${eventToy.quantity})` : '';
-                    const timeFmt = EventReservations.formatItemTimeWindow(eventToy, 'short');
-                    return `${toy.name}${quantityText}${timeFmt ? ` (${timeFmt})` : ''}`;
+                    return `${toy.name}${quantityText}${formatItemDetailsParen(eventToy, 'short')}`;
                 }).filter(Boolean);
                 const extToyNames = (event.externalRentals || []).map(r => {
                     const qty = r.quantity || 1;
-                    const timeFmt = EventReservations.formatItemTimeWindow(r, 'short');
-                    return `${r.description}${qty > 1 ? ` (x${qty})` : ''}${timeFmt ? ` (${timeFmt})` : ''}`;
+                    return `${r.description}${qty > 1 ? ` (x${qty})` : ''}${formatItemDetailsParen(r, 'short')}`;
                 }).filter(Boolean);
                 const toyNames = [...ownToyNames, ...extToyNames].join(', ');
 
@@ -12375,8 +12562,12 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                 });
 
                 linkToyPriceSync.reset();
+                const linkToySpec = document.getElementById('link-toy-spec');
+                const linkObsEl = document.getElementById('link-event-observations');
                 const linkToySt = document.getElementById('link-toy-start-time');
                 const linkToyEt = document.getElementById('link-toy-end-time');
+                if (linkToySpec) linkToySpec.value = '';
+                if (linkObsEl) linkObsEl.value = '';
                 if (linkToySt) linkToySt.value = '';
                 if (linkToyEt) linkToyEt.value = '';
                 document.getElementById('modal-link-cadastro').classList.remove('hidden');
@@ -12390,18 +12581,25 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                 }
                 list.innerHTML = linkCadastroToys.map((t, i) => {
                     const qty = t.quantity || 1;
-                    const priceDisplay = qty > 1
-                        ? `${formatCurrency(t.price)} un. · Total: <strong>${formatCurrency(t.price * qty)}</strong>`
-                        : formatCurrency(t.price);
+                    const isGift = !!t.isGift;
+                    const priceDisplay = isGift
+                        ? renderGiftBadge()
+                        : (qty > 1
+                            ? `${formatCurrency(t.price)} un. · Total: <strong>${formatCurrency(t.price * qty)}</strong>`
+                            : formatCurrency(t.price));
                     const timeFmt = EventReservations.formatItemTimeWindow(t, 'compact');
                     const timeBadge = timeFmt
                         ? ` <span class="inline-flex items-center gap-1 ml-1 px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-xs font-semibold tabular-nums"><i class="fas fa-clock text-[10px]"></i>${escHtml(timeFmt)}</span>`
                         : '';
+                    const spec = normalizeItemSpec(t.specification);
+                    const specLine = spec
+                        ? `<span class="block text-xs text-slate-600 mt-0.5"><i class="fas fa-tag text-[10px] text-amber-500 mr-1"></i>${escHtml(spec)}</span>`
+                        : '';
                     return `
-                    <div class="flex justify-between items-center bg-gray-100 p-2 rounded-md text-sm gap-2">
-                        <span class="min-w-0">${escHtml(t.name)} (x${qty}) — ${priceDisplay}${timeBadge}</span>
+                    <div class="flex justify-between items-center ${isGift ? 'bg-emerald-50/70 border border-emerald-200' : 'bg-gray-100'} p-2 rounded-md text-sm gap-2">
+                        <span class="min-w-0">${escHtml(t.name)} (x${qty}) — ${priceDisplay}${timeBadge}${specLine}</span>
                         <span class="flex items-center gap-2 shrink-0">
-                            <button type="button" data-idx="${i}" class="link-edit-toy text-indigo-600 hover:text-indigo-800" title="Editar brinquedo / horário"><i class="fas fa-pen text-xs"></i></button>
+                            <button type="button" data-idx="${i}" class="link-edit-toy text-indigo-600 hover:text-indigo-800" title="Editar brinquedo / especificidade / horário"><i class="fas fa-pen text-xs"></i></button>
                             <button type="button" data-idx="${i}" class="link-remove-toy text-red-500 hover:text-red-700" title="Remover"><i class="fas fa-times"></i></button>
                         </span>
                     </div>
@@ -12414,11 +12612,14 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                         if (!item) return;
                         document.getElementById('link-toy-select').value = String(item.id);
                         document.getElementById('link-toy-qty').value = String(item.quantity || 1);
+                        linkToyPriceSync.setGift(!!item.isGift);
                         const pEl = document.getElementById('link-toy-price');
-                        if (pEl) {
+                        if (!item.isGift && pEl) {
                             pEl.value = String(Number(item.price || 0));
                             pEl.dispatchEvent(new Event('input'));
                         }
+                        const specEl = document.getElementById('link-toy-spec');
+                        if (specEl) specEl.value = item.specification || '';
                         const stEl = document.getElementById('link-toy-start-time');
                         const etEl = document.getElementById('link-toy-end-time');
                         if (stEl) stEl.value = item.startTime || '';
@@ -12426,7 +12627,7 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                         linkCadastroToys.splice(i, 1);
                         renderLinkToysList();
                         updateLinkTotalPrice();
-                        stEl?.focus();
+                        (specEl || stEl)?.focus();
                     });
                 });
                 list.querySelectorAll('.link-remove-toy').forEach(btn => {
@@ -12443,7 +12644,7 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
             // Frete e desconto contam uma vez.
             const linkCadastroTotals = () => {
                 const days = linkCadastroDayCount();
-                const perDay = linkCadastroToys.reduce((sum, t) => sum + (t.price * t.quantity), 0);
+                const perDay = linkCadastroToys.reduce((sum, t) => sum + (t.isGift ? 0 : (t.price * t.quantity)), 0);
                 const isFixed = isLinkPricingFixed();
                 const subtotal = isFixed ? perDay : (perDay * days);
                 const discountType = document.getElementById('link-discount-type').value;
@@ -12569,8 +12770,11 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                 const sel = document.getElementById('link-toy-select');
                 const toyId = parseFloat(sel.value);
                 const qty = parseInt(document.getElementById('link-toy-qty').value, 10) || 1;
+                const isGift = linkToyPriceSync.isGift();
                 const resolvedPrice = linkToyPriceSync.resolveUnitPrice(qty);
-                const price = Number.isNaN(resolvedPrice) ? 0 : resolvedPrice;
+                const price = isGift ? 0 : (Number.isNaN(resolvedPrice) ? 0 : resolvedPrice);
+                const specEl = document.getElementById('link-toy-spec');
+                const specification = normalizeItemSpec(specEl?.value);
                 const stEl = document.getElementById('link-toy-start-time');
                 const etEl = document.getElementById('link-toy-end-time');
                 if (!toyId) { showToast('Selecione um brinquedo.', true); return; }
@@ -12579,7 +12783,11 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                 const win = EventReservations.normalizeItemTimeWindow(stEl?.value || '', etEl?.value || '');
                 if (win.error) { showToast(win.error, true); stEl?.focus(); return; }
                 const existing = linkCadastroToys.findIndex(t =>
-                    t.id === toyId && (t.startTime || null) === (win.startTime || null) && (t.endTime || null) === (win.endTime || null)
+                    t.id === toyId &&
+                    !!t.isGift === isGift &&
+                    (t.specification || null) === (specification || null) &&
+                    (t.startTime || null) === (win.startTime || null) &&
+                    (t.endTime || null) === (win.endTime || null)
                 );
                 if (existing > -1) {
                     linkCadastroToys[existing].quantity += qty;
@@ -12590,6 +12798,8 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                         name: toy.name,
                         quantity: qty,
                         price,
+                        isGift,
+                        specification,
                         startTime: win.startTime,
                         endTime: win.endTime
                     });
@@ -12598,6 +12808,7 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                 updateLinkTotalPrice();
                 sel.value = '';
                 linkToyPriceSync.reset();
+                if (specEl) specEl.value = '';
                 if (stEl) stEl.value = '';
                 if (etEl) etEl.value = '';
             });
@@ -12684,10 +12895,13 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                 const linkItemsPayload = linkCadastroToys.map(t => ({
                     id: t.id,
                     quantity: t.quantity,
-                    price: t.price,
+                    price: t.isGift ? 0 : t.price,
+                    isGift: !!t.isGift,
+                    specification: t.specification || null,
                     startTime: t.startTime || null,
                     endTime: t.endTime || null
                 }));
+                const linkObservations = (document.getElementById('link-event-observations')?.value || '').trim();
                 let linkStartTime = parsedLinkTimes.startTime;
                 let linkEndTime = parsedLinkTimes.endTime;
                 if (
@@ -12723,6 +12937,7 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                     signalAmount: signalAmount || null,
                     pixKey: pixKey || null,
                     contractPaymentTerms: paymentTerms || null,
+                    eventObservations: linkObservations || null,
                     status: 'pendente_cadastro',
                     municipalityStatus: readMunicipalityStatus('link-municipality-status')
                 };
@@ -12984,14 +13199,18 @@ terminar EXATAMENTE com:\nAtenciosamente,\nEquipe ${companyName}`;
                     const toyId = eventToy.toyId || eventToy.id;
                     const toy = toys.find(t => t.id === toyId);
                     if (!toy) return null;
-                    const itemTimeContract = EventReservations.formatItemTimeWindow(eventToy, 'contract');
-                    return `- ${eventToy.quantity || 1}x ${toy.name}${itemTimeContract ? ` (${itemTimeContract})` : ''}`;
+                    return `- ${eventToy.quantity || 1}x ${toy.name}${formatItemDetailsParen(eventToy, 'contract')}`;
                 }).filter(Boolean);
                 const extToyLines = extRentalsContract.map(r => {
-                    const extTimeContract = EventReservations.formatItemTimeWindow(r, 'contract');
-                    return `- ${r.quantity || 1}x ${r.description}${extTimeContract ? ` (${extTimeContract})` : ''}`;
+                    return `- ${r.quantity || 1}x ${r.description}${formatItemDetailsParen(r, 'contract')}`;
                 }).filter(Boolean);
                 const toyListString = [...ownToyLines, ...extToyLines].join('\n');
+                const hasGiftItems = [...eventToys, ...extRentalsContract].some(it => !!it?.isGift);
+                const hasSpecItems = [...eventToys, ...extRentalsContract].some(it => !!normalizeItemSpec(it?.specification));
+                const contratoGiftSpecNote = [
+                    hasGiftItems ? '\n- **Itens de brinde/cortesia:** os itens sinalizados como "(brinde)" são concedidos a título de cortesia, sem custo adicional no valor total, mantendo-se as mesmas regras de uso, zelo e responsabilidade.' : '',
+                    hasSpecItems ? '\n- **Especificidades por equipamento:** preserve literalmente as especificidades indicadas ao lado de cada item na descrição do objeto do contrato.' : ''
+                ].join('');
                 const contratoHasItemSchedules = EventReservations.hasEventItemSchedules(event);
                 const contratoItemScheduleNote = contratoHasItemSchedules
                     ? '\n- **Horários alternados por equipamento:** cada equipamento funcionará exclusivamente no horário discriminado ao lado do seu nome no OBJETO DO CONTRATO (itens sem horário específico acompanham o horário geral do evento).'
@@ -13132,7 +13351,7 @@ DADOS DO CONTRATANTE:
 ${contratantePromptSection}
 
 OBJETO DO CONTRATO (Equipamentos/Serviços):
-${toyListString}
+${toyListString}${contratoGiftSpecNote}
 
 EVENTO:
 ${contratoPeriodoBloco}
@@ -13520,7 +13739,10 @@ CLÁUSULAS OBRIGATÓRIAS (use exatamente estes títulos como "## CLÁUSULA ... �
             addToyToEventBtn.addEventListener('click', () => {
                 const selectedToyId = parseInt(toySelectModalEl.value);
                 const quantity = parseInt(document.getElementById('toy-quantity-modal').value, 10);
-                const price = eventToyPriceSync.resolveUnitPrice(quantity);
+                const isGift = eventToyPriceSync.isGift();
+                const price = isGift ? 0 : eventToyPriceSync.resolveUnitPrice(quantity);
+                const toySpecEl = document.getElementById('toy-spec-modal');
+                const specification = normalizeItemSpec(toySpecEl?.value);
                 const toyStartEl = document.getElementById('toy-start-time-modal');
                 const toyEndEl = document.getElementById('toy-end-time-modal');
                 // INÍCIO DA MODIFICAÇÃO: Usar campo de data visível
@@ -13649,9 +13871,11 @@ CLÁUSULAS OBRIGATÓRIAS (use exatamente estes títulos como "## CLÁUSULA ... �
                     if (!proceed) return;
                 }
 
-                // Só agrupa se for o MESMO brinquedo E o MESMO horário específico
+                // Só agrupa se for o MESMO brinquedo, MESMO status de brinde, MESMA especificidade e MESMO horário
                 const existingIndex = toysForCurrentEvent.findIndex(t =>
                     t.id === selectedToyId &&
+                    !!t.isGift === isGift &&
+                    (t.specification || null) === (specification || null) &&
                     (t.startTime || null) === (itemWin.startTime || null) &&
                     (t.endTime || null) === (itemWin.endTime || null)
                 );
@@ -13666,6 +13890,8 @@ CLÁUSULAS OBRIGATÓRIAS (use exatamente estes títulos como "## CLÁUSULA ... �
                         name: selectedToy.name,
                         quantity: quantity,
                         price: price,
+                        isGift,
+                        specification,
                         startTime: itemWin.startTime,
                         endTime: itemWin.endTime
                     });
@@ -13677,10 +13903,11 @@ CLÁUSULAS OBRIGATÓRIAS (use exatamente estes títulos como "## CLÁUSULA ... �
                 // Limpa campos
                 toySelectModalEl.value = '';
                 eventToyPriceSync.reset();
+                if (toySpecEl) toySpecEl.value = '';
                 if (toyStartEl) toyStartEl.value = '';
                 if (toyEndEl) toyEndEl.value = '';
 
-                showToast(`${selectedToy.name}${itemWin.startTime ? ` (${itemWin.startTime}–${itemWin.endTime})` : ''} adicionado!`, false);
+                showToast(`${selectedToy.name}${isGift ? ' (Brinde)' : ''}${itemWin.startTime ? ` (${itemWin.startTime}–${itemWin.endTime})` : ''} adicionado!`, false);
             });
 
             [discountTypeEl, discountValueEl].forEach(el => el.addEventListener('input', updateFinalPrice));

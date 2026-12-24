@@ -1660,6 +1660,23 @@
             return true;
         }
 
+        // Formatação única dos itens no contrato (HTML + PDF) para evitar divergência.
+        function formatItemForContractText(i, extra) {
+            const parts = [];
+            const specClean = String(i.specification || '')
+                .replace(/\r\n?/g, ' ')
+                .replace(FORA_CP1252, '')
+                .replace(/\s+/g, ' ')
+                .trim();
+            if (specClean) parts.push(specClean);
+            const win = validateItemTimeWindow(i.startTime, i.endTime);
+            if (win.startTime && win.endTime) parts.push(`das ${win.startTime} às ${win.endTime}`);
+            if (i.isGift) parts.push('brinde');
+            if (extra) parts.push('a confirmar');
+            const suffix = parts.length ? ` (${parts.join('; ')})` : '';
+            return `${i.quantidade} ${i.nome}${suffix}`;
+        }
+
         // ===== Renderizador do contrato =====
         function renderContract() {
             const isPJ = document.querySelector('input[name="client-type"]:checked')?.value === 'PJ';
@@ -1681,15 +1698,10 @@
             });
             const periodo = contractPeriodTexts();
 
-            // Itens (originais + extras), incluindo horário individual quando houver
-            const formatItemForContract = (i, extra) => {
-                const win = validateItemTimeWindow(i.startTime, i.endTime);
-                const timeSuffix = (win.startTime && win.endTime) ? ` (das ${win.startTime} às ${win.endTime})` : '';
-                return `${i.quantidade} ${i.nome}${timeSuffix}${extra ? ' (a confirmar)' : ''}`;
-            };
+            // Itens (originais + extras), incluindo especificidade, horário individual e brinde quando houver
             const allItems = [
-                ...state.originalItems.map(i => formatItemForContract(i, false)),
-                ...state.extraItems.map(i => formatItemForContract(i, true))
+                ...state.originalItems.map(i => formatItemForContractText(i, false)),
+                ...state.extraItems.map(i => formatItemForContractText(i, true))
             ];
             const itemsList = allItems.length ? allItems.join(', ') : NAO_DECLARADO;
 
@@ -1717,7 +1729,7 @@
                 <p class="pl-4">a) Fornecimento dos equipamentos necessários para execução dos serviços;<br>
                 b) Montagem e desmontagem dos equipamentos;<br>
                 c) Fornecimento de mão de obra;<br>
-                d) <strong>${itemsList}</strong>, sob o regime de locação.</p>
+                d) <strong>${escapeHtml(itemsList)}</strong>, sob o regime de locação.</p>
                 <p><strong>CLÁUSULA TERCEIRA</strong> — ${periodo.prazo}</p>
                 <p><strong>CLÁUSULA QUARTA</strong> — O CONTRATANTE pagará à CONTRATADA, a título de contraprestação pelo serviço prestado, um valor total de <strong>${formatBRL(total)}</strong>${discountAmount > 0 ? ` (já com desconto de ${formatBRL(discountAmount)} aplicado sobre o subtotal de ${formatBRL(subtotal)})` : ''}${deliveryFee > 0 ? `, incluindo taxa de entrega de ${formatBRL(deliveryFee)}` : ''}.${periodo.ressalvaValor}${escapeHtml(pag.caudaCaput)}</p>
                 ${pag.itens.length ? `<p class="pl-4">${pag.itens.map(escapeHtml).join('<br>')}</p>` : ''}
@@ -1752,14 +1764,9 @@
 
             const contratada = `${nd(company.name).toUpperCase()}, pessoa jurídica de direito privado, inscrita no CNPJ/MF sob nº ${nd(company.cnpj)}, situada à ${nd(company.address)}, neste ato representada por ${nd(company.repName)}, inscrito(a) sob o CPF nº ${nd(company.repDoc)}, doravante denominada CONTRATADA.`;
 
-            const formatItemForPdf = (i, extra) => {
-                const win = validateItemTimeWindow(i.startTime, i.endTime);
-                const timeSuffix = (win.startTime && win.endTime) ? ` (das ${win.startTime} às ${win.endTime})` : '';
-                return `${i.quantidade} ${i.nome}${timeSuffix}${extra ? ' (a confirmar)' : ''}`;
-            };
             const allItems = [
-                ...state.originalItems.map(i => formatItemForPdf(i, false)),
-                ...state.extraItems.map(i => formatItemForPdf(i, true))
+                ...state.originalItems.map(i => formatItemForContractText(i, false)),
+                ...state.extraItems.map(i => formatItemForContractText(i, true))
             ];
             const itemsList = allItems.length ? allItems.join(', ') : NAO_DECLARADO;
 
@@ -2256,18 +2263,24 @@
 
             const rows = [];
             state.originalItems.forEach((it, idx) => {
-                const unit = Number(it.precoUnitario || 0);
+                const isGift = !!it.isGift;
+                const unit = isGift ? 0 : Number(it.precoUnitario || 0);
                 const sub = unit * (it.quantidade || 1);
+                const spec = (it.specification || '').trim();
                 rows.push(`
-                    <div class="item-row flex-col !items-stretch">
+                    <div class="item-row flex-col !items-stretch${isGift ? ' !bg-emerald-50/60 !border-emerald-200' : ''}">
                         <div class="flex items-center gap-2">
-                            <i class="fa-solid fa-puzzle-piece text-indigo-400"></i>
+                            <i class="fa-solid ${isGift ? 'fa-gift text-emerald-500' : 'fa-puzzle-piece text-indigo-400'}"></i>
                             <div class="flex-1 min-w-0">
-                                <p class="font-semibold text-gray-800 text-sm truncate">${escapeHtml(it.nome)}</p>
-                                <p class="text-xs text-gray-500">${formatCurrency(unit)} × ${it.quantidade}</p>
+                                <div class="flex items-center gap-1.5 flex-wrap">
+                                    <p class="font-semibold text-gray-800 text-sm">${escapeHtml(it.nome)}</p>
+                                    ${isGift ? '<span class="status-pill status-ok"><i class="fa-solid fa-gift"></i> Brinde</span>' : ''}
+                                </div>
+                                <p class="text-xs ${isGift ? 'text-emerald-700 font-medium' : 'text-gray-500'}">${isGift ? `Qtd: ${it.quantidade} · Cortesia` : `${formatCurrency(unit)} × ${it.quantidade}`}</p>
                             </div>
-                            <span class="font-bold text-gray-800 text-sm tabular-nums whitespace-nowrap">${formatCurrency(sub)}</span>
+                            <span class="font-bold ${isGift ? 'text-emerald-600' : 'text-gray-800'} text-sm tabular-nums whitespace-nowrap">${isGift ? 'Brinde' : formatCurrency(sub)}</span>
                         </div>
+                        ${spec ? `<p class="text-xs text-indigo-800 bg-indigo-50/80 border border-indigo-100 rounded-lg px-2.5 py-1.5 mt-1.5 leading-snug"><i class="fa-solid fa-circle-info mr-1 text-indigo-500"></i>${escapeHtml(spec)}</p>` : ''}
                         ${renderItemTimeRow(it, 'orig', idx)}
                     </div>
                 `);
@@ -2742,7 +2755,9 @@
                     id: i.id,
                     nome: i.nome,
                     quantidade: i.quantidade,
-                    precoUnitario: i.precoUnitario,
+                    precoUnitario: i.isGift ? 0 : i.precoUnitario,
+                    isGift: !!i.isGift,
+                    specification: i.specification || null,
                     startTime: i.startTime || null,
                     endTime: i.endTime || null
                 }));
@@ -2759,7 +2774,7 @@
                 if (state.perItemTimesEnabled) {
                     state.hadOriginalTime = true;
                 }
-                state.subtotal = ev.subtotal != null ? ev.subtotal : (state.originalItems.reduce((s, i) => s + (Number(i.precoUnitario || 0) * (i.quantidade || 1)), 0));
+                state.subtotal = ev.subtotal != null ? ev.subtotal : (state.originalItems.reduce((s, i) => s + (i.isGift ? 0 : (Number(i.precoUnitario || 0) * (i.quantidade || 1))), 0));
                 state.discountType = ev.discountType;
                 state.discountValue = ev.discountValue;
                 state.deliveryFee = ev.deliveryFee;

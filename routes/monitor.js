@@ -57,7 +57,8 @@ router.get('/events', async (req, res) => {
                                 nome: i.toy?.name || 'Brinquedo',
                                 quantidade: i.quantity || 1,
                                 startTime: i.startTime,
-                                endTime: i.endTime
+                                endTime: i.endTime,
+                                specification: i.specification || null
                             })),
                         ...(ev.externalRentals || [])
                             .filter(r => r.startTime && r.endTime)
@@ -65,9 +66,28 @@ router.get('/events', async (req, res) => {
                                 nome: r.description || 'Equipamento',
                                 quantidade: r.quantity || 1,
                                 startTime: r.startTime,
-                                endTime: r.endTime
+                                endTime: r.endTime,
+                                specification: r.specification || null
                             }))
                     ].sort((x, y) => x.startTime.localeCompare(y.startTime) || x.endTime.localeCompare(y.endTime))
+                    : [];
+                const itensEspecificidades = souMotorista
+                    ? [
+                        ...(ev.items || [])
+                            .filter(i => i.specification && String(i.specification).trim())
+                            .map(i => ({
+                                nome: i.toy?.name || 'Brinquedo',
+                                quantidade: i.quantity || 1,
+                                specification: String(i.specification).trim()
+                            })),
+                        ...(ev.externalRentals || [])
+                            .filter(r => r.specification && String(r.specification).trim())
+                            .map(r => ({
+                                nome: r.description || 'Equipamento',
+                                quantidade: r.quantity || 1,
+                                specification: String(r.specification).trim()
+                            }))
+                    ]
                     : [];
                 // Regra: o DESTINO (endereço/mapa/horário do evento) só é exposto ao MOTORISTA.
                 // O monitor comum vê apenas o horário de chegada no galpão — não precisa saber
@@ -86,6 +106,7 @@ router.get('/events', async (req, res) => {
                     endTime: souMotorista ? ev.endTime : null,
                     timeSlots: souMotorista ? ev.timeSlots : null,
                     itensHorarios: souMotorista ? itensHorarios : [],
+                    itensEspecificidades: souMotorista ? itensEspecificidades : [],
                     titulo: souMotorista ? (ev.clientName || 'Evento') : null,
                     endereco: souMotorista ? montarEndereco(ev) : null,
                     eventLat: souMotorista ? ev.eventLat : null,

@@ -344,27 +344,31 @@ model EventAssignment {
 }
 
 model EventExternalRental {
-  id          Int      @id @default(autoincrement())
-  eventId     Float
-  event       Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
-  description String // ex.: "Cama elástica grande", "Touro mecânico"
-  supplier    String? // fornecedor (opcional)
-  quantity    Int      @default(1)
-  cost        Float // custo TOTAL pago ao terceiro (despesa no Financeiro)
-  price       Float? // valor TOTAL da locação cobrado do cliente no orçamento (null = legado, usa cost)
-  startTime   String? // HH:MM — horário específico opcional deste item (null = usa o horário do evento)
-  endTime     String? // HH:MM — término específico opcional deste item (null = usa o horário do evento)
-  createdAt   DateTime @default(now())
+  id            Int      @id @default(autoincrement())
+  eventId       Float
+  event         Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  description   String // ex.: "Cama elástica grande", "Touro mecânico"
+  supplier      String? // fornecedor (opcional)
+  quantity      Int      @default(1)
+  cost          Float // custo TOTAL pago ao terceiro (despesa no Financeiro)
+  price         Float? // valor TOTAL da locação cobrado do cliente no orçamento (null = legado, usa cost)
+  isGift        Boolean  @default(false) // true = enviado como brinde/cortesia ao cliente (price = 0, cost permanece como despesa)
+  specification String? // Especificidade opcional do item (ex.: "sem açúcar e monitor")
+  startTime     String? // HH:MM — horário específico opcional deste item (null = usa o horário do evento)
+  endTime       String? // HH:MM — término específico opcional deste item (null = usa o horário do evento)
+  createdAt     DateTime @default(now())
 
   @@index([eventId])
 }
 
 model EventItem {
-  id        Int     @id @default(autoincrement())
-  quantity  Int
-  price     Float? // Preço específico desta locação
-  startTime String? // HH:MM — horário específico deste brinquedo (null = usa o horário do evento)
-  endTime   String? // HH:MM — término específico deste brinquedo (null = usa o horário do evento)
+  id            Int     @id @default(autoincrement())
+  quantity      Int
+  price         Float? // Preço específico desta locação
+  isGift        Boolean @default(false) // true = item enviado como brinde/cortesia (exibido como "Brinde" em vez de R$ 0,00)
+  specification String? // Especificidade do item (ex.: "sem açúcar e monitor") — exibida no link, contrato e O.S.
+  startTime     String? // HH:MM — horário específico deste brinquedo (null = usa o horário do evento)
+  endTime       String? // HH:MM — término específico deste brinquedo (null = usa o horário do evento)
 
   eventId Float
   event   Event @relation(fields: [eventId], references: [id])
@@ -433,14 +437,16 @@ model Proposta {
 }
 
 model PropostaItem {
-  id         Int      @id @default(autoincrement())
-  propostaId Float
-  proposta   Proposta @relation(fields: [propostaId], references: [id], onDelete: Cascade)
-  toyId      Float?
-  toy        Toy?     @relation(fields: [toyId], references: [id], onDelete: SetNull)
-  quantity   Int      @default(1)
-  unitPrice  Float? // null quando showPrices=false
-  order      Int      @default(0)
+  id            Int      @id @default(autoincrement())
+  propostaId    Float
+  proposta      Proposta @relation(fields: [propostaId], references: [id], onDelete: Cascade)
+  toyId         Float?
+  toy           Toy?     @relation(fields: [toyId], references: [id], onDelete: SetNull)
+  quantity      Int      @default(1)
+  unitPrice     Float? // null quando showPrices=false
+  isGift        Boolean  @default(false) // true = item enviado como brinde/cortesia na proposta
+  specification String? // Especificidade opcional do item (ex.: "sem açúcar e monitor")
+  order         Int      @default(0)
 
   // Snapshot anti-deleção: se o Toy for renomeado/excluído, a proposta antiga preserva o nome/foto
   toyNameSnapshot  String?

@@ -50,14 +50,31 @@ async function generateUniqueSlug(clientName, eventTitle) {
     return `${base}-${Date.now().toString(36).slice(-6)}`;
 }
 
+const MAX_ITEM_SPECIFICATION = 300;
+function normalizeItemSpecification(value) {
+    if (value === null || value === undefined) return null;
+    const s = String(value).replace(/\r\n?/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!s) return null;
+    if (s.length > MAX_ITEM_SPECIFICATION) {
+        const err = new Error(`Especificidade do item muito longa (máximo de ${MAX_ITEM_SPECIFICATION} caracteres).`);
+        err.status = 400;
+        throw err;
+    }
+    return s;
+}
+
 function normalizeItems(rawItems, showPrices) {
     return (rawItems || [])
         .map((item, idx) => {
             const toyId = item.toyId ? parseFloat(item.toyId) : (item.id ? parseFloat(item.id) : null);
+            const isGift = item.isGift === true;
+            const specification = normalizeItemSpecification(item.specification ?? item.especificidade);
             return {
                 toyId: Number.isFinite(toyId) ? toyId : null,
                 quantity: Math.max(1, parseInt(item.quantity) || 1),
-                unitPrice: showPrices ? toFloatOr(item.unitPrice ?? item.price, null) : null,
+                unitPrice: showPrices ? (isGift ? 0 : toFloatOr(item.unitPrice ?? item.price, null)) : null,
+                isGift,
+                specification,
                 order: Number.isFinite(item.order) ? parseInt(item.order) : idx,
                 toyNameSnapshot: item.toyNameSnapshot || item.name || null,
                 toyImageSnapshot: item.toyImageSnapshot || item.imageUrl || null
@@ -99,7 +116,7 @@ function computeFinancials(items, showPrices, discountType, discountValue) {
         return { subtotal: null, total: null, discountType: null, discountValue: null };
     }
     const subtotal = items.reduce((acc, it) => {
-        if (it.unitPrice == null) return acc;
+        if (it.isGift || it.unitPrice == null) return acc;
         return acc + (it.unitPrice * it.quantity);
     }, 0);
     let descontoCalc = 0;
@@ -294,7 +311,9 @@ async function duplicateProposta(id, user) {
                 create: original.items.map(it => ({
                     toyId: it.toyId,
                     quantity: it.quantity,
-                    unitPrice: it.unitPrice,
+                    unitPrice: it.isGift ? 0 : it.unitPrice,
+                    isGift: !!it.isGift,
+                    specification: it.specification || null,
                     order: it.order,
                     toyNameSnapshot: it.toyNameSnapshot,
                     toyImageSnapshot: it.toyImageSnapshot
@@ -413,7 +432,9 @@ function mergeWithTemplate(proposta, publicUrl) {
         items: (proposta.items || []).map(it => ({
             id: it.id,
             quantity: it.quantity,
-            unitPrice: it.unitPrice,
+            unitPrice: it.isGift ? 0 : it.unitPrice,
+            isGift: !!it.isGift,
+            specification: it.specification || null,
             order: it.order,
             name: it.toyNameSnapshot || it.toy?.name || 'Item',
             imageUrl: it.toyImageSnapshot

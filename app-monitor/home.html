@@ -179,12 +179,19 @@
                                     ${ev.itensHorarios.map(it => `<div style="font-size:12.5px;color:#1e293b;">• ${escapeHtml(it.nome)}${it.quantidade > 1 ? ` (x${it.quantidade})` : ''}: <strong>${escapeHtml(it.startTime)}–${escapeHtml(it.endTime)}</strong></div>`).join('')}
                                </div>`
                             : '';
+                        const itensEspecificidadesHtml = (Array.isArray(ev.itensEspecificidades) && ev.itensEspecificidades.length > 0)
+                            ? `<div class="ev-linha" style="margin-top:4px;padding:6px 8px;background:#fffbeb;border-radius:8px;border:1px solid #fde68a;">
+                                    <div style="font-size:11.5px;font-weight:700;color:#b45309;margin-bottom:2px;">📋 Especificidades:</div>
+                                    ${ev.itensEspecificidades.map(it => `<div style="font-size:12.5px;color:#1e293b;">• ${escapeHtml(it.nome)}${it.quantidade > 1 ? ` (x${it.quantidade})` : ''}: <strong>${escapeHtml(it.specification)}</strong></div>`).join('')}
+                               </div>`
+                            : '';
                         destino = `
                             <button type="button" class="btn-cheguei" data-i="${i}">✅ Cheguei no galpão — ver destino</button>
                             <div class="destino" id="destino-${i}" style="display:none;">
                                 ${ev.titulo ? `<div class="ev-linha">🎉 ${escapeHtml(ev.titulo)}</div>` : ''}
                                 <div class="ev-linha">🕒 Evento: ${escapeHtml(fmtIntervalo(ev))}</div>
                                 ${itensHorariosHtml}
+                                ${itensEspecificidadesHtml}
                                 ${ev.endereco ? `<div class="ev-linha">📍 ${escapeHtml(ev.endereco)}</div>` : ''}
                                 ${ev.mapsUrl ? `<a class="ev-maps" href="${ev.mapsUrl}" target="_blank" rel="noopener">🗺️ Abrir no mapa</a>` : ''}
                             </div>`;

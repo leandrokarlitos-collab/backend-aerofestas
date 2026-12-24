@@ -202,6 +202,8 @@ function formatMuseEvent(ev, rangeStart = null, rangeEnd = null) {
             toyId: i.toyId ?? null,
             nome: i.toy?.name || 'Item',
             quantidade: i.quantity || 1,
+            ...(i.isGift ? { brinde: true } : {}),
+            ...(i.specification ? { especificidade: i.specification } : {}),
             ...(i.startTime && i.endTime ? { horaInicio: i.startTime, horaFim: i.endTime } : {})
         })),
         locacoesExternas: (ev.externalRentals || []).map(r => ({
@@ -209,6 +211,8 @@ function formatMuseEvent(ev, rangeStart = null, rangeEnd = null) {
             quantidade: r.quantity || 1,
             fornecedor: r.supplier || null,
             custo: Number(r.cost) || 0,
+            ...(r.isGift ? { brinde: true } : {}),
+            ...(r.specification ? { especificidade: r.specification } : {}),
             ...(r.startTime && r.endTime ? { horaInicio: r.startTime, horaFim: r.endTime } : {})
         })),
         equipe: {
