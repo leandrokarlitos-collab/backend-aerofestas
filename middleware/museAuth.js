@@ -1,10 +1,10 @@
 const crypto = require('crypto');
 
-const VALID_SCOPES = new Set(['agenda:read', 'finance:read', 'finance:write']);
+const VALID_SCOPES = new Set(['agenda:read', 'agenda:write', 'finance:read', 'finance:write']);
 const DEFAULT_SCOPES = 'agenda:read,finance:read';
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 const QUERY_KEY_PARAMS = ['api_key', 'apiKey', 'token', 'key'];
-const ALLOWED_POST_PATHS = new Set(['/financeiro/gastos', '/financeiro/comprovantes/analisar', '/financeiro/pagamentos-monitores', '/financeiro/folha-ponto', '/financeiro/recebimentos-eventos']);
+const ALLOWED_POST_PATHS = new Set(['/agenda/equipe', '/financeiro/gastos', '/financeiro/comprovantes/analisar', '/financeiro/pagamentos-monitores', '/financeiro/folha-ponto', '/financeiro/recebimentos-eventos']);
 const ALLOWED_PATCH_PATH_RE = /^\/financeiro\/gastos\/[^/]+$/;
 
 /**
@@ -77,7 +77,7 @@ function extractHeaderApiKey(req) {
 
 /**
  * Garante que a API do Muse opere apenas com GET/HEAD, POST restrito às rotas
- * de gastos/comprovantes/pagamentos de monitores/folha de ponto/recebimentos de eventos e PATCH restrito à edição de um gasto pelo id.
+ * de escala de equipe/gastos/comprovantes/pagamentos de monitores/folha de ponto/recebimentos de eventos e PATCH restrito à edição de um gasto pelo id.
  */
 function restrictMuseMethods(req, res, next) {
     res.set('Cache-Control', 'no-store');

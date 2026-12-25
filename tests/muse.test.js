@@ -25,6 +25,8 @@ const mockState = {
     bankAccounts: [],
     vehicles: [],
     eventReceivables: [],
+    eventAssignments: [],
+    nextAssignmentId: 1,
     auditLogs: [],
     uploadCalls: [],
     aiParseCalls: [],
@@ -76,6 +78,26 @@ const mockPrisma = {
         update: async ({ where, data }) => {
             const rec = mockState.eventReceivables.find(r => r.id === where.id);
             if (!rec) throw new Error('EventReceivable not found');
+            Object.assign(rec, data);
+            return rec;
+        }
+    },
+
+    eventAssignment: {
+        findMany: async ({ where } = {}) => {
+            let list = mockState.eventAssignments.slice();
+            if (where?.eventId !== undefined) list = list.filter(a => a.eventId === where.eventId);
+            if (where?.monitorId !== undefined) list = list.filter(a => a.monitorId === where.monitorId);
+            return list;
+        },
+        create: async ({ data }) => {
+            const created = { id: mockState.nextAssignmentId++, ...data };
+            mockState.eventAssignments.push(created);
+            return created;
+        },
+        update: async ({ where, data }) => {
+            const rec = mockState.eventAssignments.find(a => a.id === where.id);
+            if (!rec) throw new Error('EventAssignment not found');
             Object.assign(rec, data);
             return rec;
         }
@@ -265,6 +287,8 @@ function resetMocks() {
         { id: 'acc-1', name: 'Conta Principal', bank: 'Inter', type: 'Corrente', agency: '0001', number: '99999-1' }
     ];
     mockState.eventReceivables = [];
+    mockState.eventAssignments = [];
+    mockState.nextAssignmentId = 1;
     mockState.vehicles = [{ id: 1, name: 'Hilux Branca', plate: 'ABC-1234', active: true }];
     mockState.auditLogs = [];
     mockState.uploadCalls = [];
@@ -356,6 +380,7 @@ test('middleware/museAuth: fail-closed, autenticação, escopos e restrição de
             requireMuseScope('finance:write')(req, res403, () => { writeOk = true; });
             assert.equal(writeOk, false);
             assert.equal(res403.statusCode, 403);
+            assert.equal(req.museScopes.has('agenda:write'), false);
         }
 
         // 6. X-API-Key válido + finance:write
@@ -375,6 +400,10 @@ test('middleware/museAuth: fail-closed, autenticação, escopos e restrição de
         {
             let nextCalled = false;
             restrictMuseMethods({ method: 'GET', path: '/agenda' }, makeRes(), () => { nextCalled = true; });
+            assert.equal(nextCalled, true);
+
+            nextCalled = false;
+            restrictMuseMethods({ method: 'POST', path: '/agenda/equipe' }, makeRes(), () => { nextCalled = true; });
             assert.equal(nextCalled, true);
 
             nextCalled = false;
@@ -1250,4 +1279,85 @@ test('MuseService recebimentos por evento: recebido, pendente, status derivado, 
     assert.equal(baixa.eventos[0].statusPagamento, 'Quitado');
     assert.equal(mockState.eventReceivables[0].status, 'Recebido');
     assert.equal(mockState.events[0].paymentStatus, 'Quitado');
+});
+
+
+test('MuseService.upsertEventAssignmentFromMuse: escala, idempotência, atualização de papel e validações', async () => {
+    resetMocks();
+    mockState.events = [
+        { id: 1798051356770, code: 1217, date: '2026-12-25', clientName: 'Cliente Teste', assignments: [] }
+    ];
+    mockState.monitors.push({ id: 'mon-samuel', nome: 'Samuel Souza de Araujo', status: 'ativo' });
+    // escala pré-existente de outra pessoa: não pode ser apagada/alterada
+    mockState.eventAssignments = [
+        { id: 99, eventId: 1798051356770, monitorId: 'mon-1', papel: 'monitor', dia: null, horaChegadaGalpao: null }
+    ];
+    mockState.nextAssignmentId = 100;
+
+    // cria por código + nome exato, como motorista
+    const created = await MuseService.upsertEventAssignmentFromMuse({
+        payload: { eventoCodigo: '#1217', nome: 'Samuel Souza de Araujo', papel: 'motorista' }
+    });
+    assert.equal(created.jaExistia, false);
+    assert.equal(created.atualizado, false);
+    assert.equal(created.escala.eventoCodigo, '#1217');
+    assert.equal(created.escala.monitorNome, 'Samuel Souza de Araujo');
+    assert.equal(created.escala.papel, 'motorista');
+    assert.equal(mockState.eventAssignments.length, 2);
+    assert.equal(mockState.eventAssignments[0].papel, 'monitor');
+
+    // repetir igual: idempotente, sem duplicar
+    const again = await MuseService.upsertEventAssignmentFromMuse({
+        payload: { eventoCodigo: 1217, monitorId: 'mon-samuel', papel: 'motorista' }
+    });
+    assert.equal(again.jaExistia, true);
+    assert.equal(again.atualizado, false);
+    assert.equal(mockState.eventAssignments.length, 2);
+
+    // papel diferente: atualiza o mesmo registro
+    const updated = await MuseService.upsertEventAssignmentFromMuse({
+        payload: { eventoCodigo: '#1217', monitorId: 'mon-samuel', papel: 'monitor', horaChegadaGalpao: '10:30' }
+    });
+    assert.equal(updated.jaExistia, true);
+    assert.equal(updated.atualizado, true);
+    assert.equal(updated.escala.papel, 'monitor');
+    assert.equal(updated.escala.horaChegadaGalpao, '10:30');
+    assert.equal(mockState.eventAssignments.length, 2);
+
+    // dia específico é outra escala (multi-dia)
+    const byDay = await MuseService.upsertEventAssignmentFromMuse({
+        payload: { eventoCodigo: '#1217', monitorId: 'mon-samuel', papel: 'motorista', dia: '2026-12-25' }
+    });
+    assert.equal(byDay.jaExistia, false);
+    assert.equal(mockState.eventAssignments.length, 3);
+
+    // validações
+    await assert.rejects(
+        () => MuseService.upsertEventAssignmentFromMuse({ payload: { nome: 'Samuel Souza de Araujo' } }),
+        /Informe o evento/
+    );
+    await assert.rejects(
+        () => MuseService.upsertEventAssignmentFromMuse({ payload: { eventoCodigo: '#9999', monitorId: 'mon-samuel' } }),
+        /não encontrado/
+    );
+    await assert.rejects(
+        () => MuseService.upsertEventAssignmentFromMuse({ payload: { eventoCodigo: '#1217', nome: 'Samuel' } }),
+        /não encontrado no cadastro/
+    );
+    await assert.rejects(
+        () => MuseService.upsertEventAssignmentFromMuse({ payload: { eventoCodigo: '#1217', monitorId: 'mon-3' } }),
+        /desqualificado/
+    );
+    await assert.rejects(
+        () => MuseService.upsertEventAssignmentFromMuse({ payload: { eventoCodigo: '#1217', monitorId: 'mon-samuel', papel: 'chefe' } }),
+        /"papel" inválido/
+    );
+    await assert.rejects(
+        () => MuseService.upsertEventAssignmentFromMuse({ payload: { eventoCodigo: '#1217', monitorId: 'mon-samuel', dia: '25/12/2026' } }),
+        /"dia" inválido/
+    );
+    await assert.rejects(
+        () => MuseService.upsertEventAssignmentFromMuse({ payload: { eventoCodigo: '#1217', monitorId: 'mon-samuel', horaChegadaGalpao: '25:00' } }),
+        /"horaChegadaGalpao" inválido/
+    );
 });

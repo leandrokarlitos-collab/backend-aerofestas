@@ -1379,6 +1379,135 @@ async function resolveEventoRef(payload = {}) {
     return ev;
 }
 
+/**
+ * Escala (ou atualiza) um monitor na equipe de um evento — escrita estreita
+ * da agenda (escopo agenda:write). Só toca EventAssignment: não apaga outras
+ * escalas nem altera campos do evento. Idempotente por evento+monitor+dia:
+ * repetir a mesma escala retorna jaExistia; papel/hora diferentes atualizam
+ * o registro existente e retornam atualizado.
+ */
+async function upsertEventAssignmentFromMuse({ payload = {} } = {}) {
+    const evento = await resolveEventoRef(payload);
+    if (!evento) {
+        throw httpError(400, 'Informe o evento: "eventoCodigo" (ex.: "#1217") ou "eventoId".');
+    }
+
+    if (!prisma.monitor || !prisma.eventAssignment) {
+        throw httpError(503, 'Escala de equipe indisponível neste servidor.');
+    }
+
+    const rawMonitorId = (payload.monitorId ?? '').toString().trim();
+    const rawNome = (payload.nome ?? payload.monitorNome ?? payload.monitor ?? '').toString().trim();
+    let monitor = null;
+    if (rawMonitorId) {
+        monitor = await prisma.monitor.findUnique({
+            where: { id: rawMonitorId },
+            select: { id: true, nome: true, status: true }
+        });
+        if (!monitor) throw httpError(400, 'Monitor informado (monitorId) não encontrado.');
+    } else if (rawNome) {
+        const all = await prisma.monitor.findMany({
+            orderBy: { nome: 'asc' },
+            select: { id: true, nome: true, status: true }
+        });
+        const matches = all.filter(m => normalizeStr(m.nome) === normalizeStr(rawNome));
+        if (matches.length === 0) {
+            throw httpError(400, `Monitor "${rawNome}" não encontrado no cadastro. Use o nome exato ou "monitorId" (veja financeiro/opcoes).`);
+        }
+        if (matches.length > 1) {
+            throw httpError(400, `Nome de monitor ambíguo: "${rawNome}". Informe "monitorId".`);
+        }
+        monitor = matches[0];
+    } else {
+        throw httpError(400, 'Informe o monitor: "monitorId" ou "nome" exato do cadastro.');
+    }
+    if (monitor.status === 'desqualificado') {
+        throw httpError(400, `Monitor "${monitor.nome}" está desqualificado e não pode ser escalado.`);
+    }
+
+    const papelRaw = (payload.papel ?? payload.role ?? 'monitor').toString().trim().toLowerCase();
+    if (!['monitor', 'motorista'].includes(papelRaw)) {
+        throw httpError(400, 'Parâmetro "papel" inválido. Use "monitor" ou "motorista".');
+    }
+
+    const diaRaw = payload.dia ?? payload.data ?? null;
+    const dia = diaRaw === null || String(diaRaw).trim() === '' ? null : String(diaRaw).trim();
+    if (dia !== null && !isIsoDate(dia)) {
+        throw httpError(400, 'Parâmetro "dia" inválido. Use YYYY-MM-DD ou omita para valer para o evento todo.');
+    }
+
+    const horaRaw = payload.horaChegadaGalpao ?? null;
+    const horaChegadaGalpao = horaRaw === null || String(horaRaw).trim() === '' ? null : String(horaRaw).trim();
+    if (horaChegadaGalpao !== null && !/^([01]\d|2[0-3]):[0-5]\d$/.test(horaChegadaGalpao)) {
+        throw httpError(400, 'Parâmetro "horaChegadaGalpao" inválido. Use HH:MM.');
+    }
+
+    const existingList = await prisma.eventAssignment.findMany({
+        where: { eventId: evento.id, monitorId: monitor.id }
+    });
+    const existing = existingList.find(a => (a.dia || null) === dia) || null;
+
+    const formatEscala = (a) => ({
+        id: a.id,
+        eventoId: a.eventId,
+        eventoCodigo: evento.code != null ? `#${evento.code}` : null,
+        monitorId: a.monitorId,
+        monitorNome: monitor.nome,
+        papel: a.papel || 'monitor',
+        dia: a.dia || null,
+        horaChegadaGalpao: a.horaChegadaGalpao || null
+    });
+
+    if (existing) {
+        const papelMudou = (existing.papel || 'monitor') !== papelRaw;
+        const horaMudou = horaChegadaGalpao !== null && (existing.horaChegadaGalpao || null) !== horaChegadaGalpao;
+        if (!papelMudou && !horaMudou) {
+            return { jaExistia: true, atualizado: false, escala: formatEscala(existing) };
+        }
+        const updated = await prisma.eventAssignment.update({
+            where: { id: existing.id },
+            data: {
+                papel: papelRaw,
+                ...(horaMudou ? { horaChegadaGalpao } : {})
+            }
+        });
+        try {
+            Promise.resolve(logAudit({
+                entityType: 'EventAssignment',
+                entityId: updated.id,
+                action: 'UPDATE',
+                user: { id: 'muse-api', name: 'Muse (API)', email: 'muse@api.local' },
+                snapshot: { ...formatEscala(updated), source: 'muse-api' }
+            })).catch(err => console.error('[muse][audit] erro silencioso:', err));
+        } catch (err) {
+            console.error('[muse][audit] falha síncrona:', err);
+        }
+        return { jaExistia: true, atualizado: true, escala: formatEscala(updated) };
+    }
+
+    const created = await prisma.eventAssignment.create({
+        data: {
+            eventId: evento.id,
+            monitorId: monitor.id,
+            papel: papelRaw,
+            dia,
+            horaChegadaGalpao
+        }
+    });
+    try {
+        Promise.resolve(logAudit({
+            entityType: 'EventAssignment',
+            entityId: created.id,
+            action: 'CREATE',
+            user: { id: 'muse-api', name: 'Muse (API)', email: 'muse@api.local' },
+            snapshot: { ...formatEscala(created), source: 'muse-api' }
+        })).catch(err => console.error('[muse][audit] erro silencioso:', err));
+    } catch (err) {
+        console.error('[muse][audit] falha síncrona:', err);
+    }
+    return { jaExistia: false, atualizado: false, escala: formatEscala(created) };
+}
+
 function formatMuseMonitorPayment(p) {
     return {
         id: p.id,
@@ -3374,5 +3503,6 @@ module.exports = {
     createFolhaPontoFromMuse,
     listFolhaPonto,
     createEventRecebimentosFromMuse,
-    listEventRecebimentos
+    listEventRecebimentos,
+    upsertEventAssignmentFromMuse
 };

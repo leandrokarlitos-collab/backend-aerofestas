@@ -1,6 +1,6 @@
 # API Privada do Muse — Sistema Operante (Aero Festas)
 
-Integração dedicada em `/api/muse/*` para permitir ao Muse consultar a **agenda**, a **disponibilidade/estoque**, o **resumo financeiro**, **lançar/editar gastos com comprovante (inclusive atribuídos a um evento)** e **lançar pagamentos de monitores, folha de ponto de diaristas e recebimentos de clientes por evento em lote**, sem expor credenciais de administrador, CPF/CNPJ, contratos ou dados bancários sensíveis.
+Integração dedicada em `/api/muse/*` para permitir ao Muse consultar a **agenda**, a **disponibilidade/estoque**, o **resumo financeiro**, **lançar/editar gastos com comprovante (inclusive atribuídos a um evento)** e **lançar pagamentos de monitores, folha de ponto de diaristas e recebimentos de clientes por evento em lote** e **escalar a equipe de um evento (monitor/motorista)**, sem expor credenciais de administrador, CPF/CNPJ, contratos ou dados bancários sensíveis.
 
 ---
 
@@ -16,7 +16,7 @@ Integração dedicada em `/api/muse/*` para permitir ao Muse consultar a **agend
 
 2. No painel da **Railway** → **Variables** do backend, adicione:
    - `MUSE_API_KEY_HASH=<hash_gerado>`
-   - `MUSE_API_SCOPES=agenda:read,finance:read,finance:write`
+   - `MUSE_API_SCOPES=agenda:read,agenda:write,finance:read,finance:write`
      - Se quiser manter temporariamente somente leitura, remova `finance:write` e use `agenda:read,finance:read`.
 
 3. Faça o deploy (ou reinicie o serviço) e cadastre a chave `af_muse_...` no cofre seguro do Muse.
@@ -24,7 +24,7 @@ Integração dedicada em `/api/muse/*` para permitir ao Muse consultar a **agend
 ### Como revogar ou rotacionar a chave
 - **Revogação imediata:** apague `MUSE_API_KEY_HASH` na Railway (a API passa a retornar `503` imediatamente, bloqueando qualquer chamada).
 - **Rotação:** rode `node scripts/gen-muse-key.js`, atualize `MUSE_API_KEY_HASH` na Railway e troque a chave no Muse.
-- **Desligar só a escrita:** remova `finance:write` de `MUSE_API_SCOPES` (passa a retornar `403` nos endpoints `POST`/`PATCH` mantendo a leitura ativa).
+- **Desligar só a escrita:** remova `finance:write` e/ou `agenda:write` de `MUSE_API_SCOPES` (passa a retornar `403` nos endpoints de escrita correspondentes, mantendo a leitura ativa).
 
 ---
 
@@ -35,7 +35,7 @@ Integração dedicada em `/api/muse/*` para permitir ao Muse consultar a **agend
   - Chaves enviadas na URL (`?api_key=`, `?token=`, `?key=`) são **recusadas (`401`)**.
 - **Métodos permitidos:**
   - `GET` (e `HEAD`) em todos os endpoints abaixo.
-  - `POST` **somente** em `/api/muse/financeiro/comprovantes/analisar`, `/api/muse/financeiro/gastos`, `/api/muse/financeiro/pagamentos-monitores`, `/api/muse/financeiro/folha-ponto` e `/api/muse/financeiro/recebimentos-eventos`.
+  - `POST` **somente** em `/api/muse/agenda/equipe`, `/api/muse/financeiro/comprovantes/analisar`, `/api/muse/financeiro/gastos`, `/api/muse/financeiro/pagamentos-monitores`, `/api/muse/financeiro/folha-ponto` e `/api/muse/financeiro/recebimentos-eventos`.
   - `PATCH` **somente** em `/api/muse/financeiro/gastos/:id` (edição de gasto existente).
   - Qualquer `PUT`, `DELETE`, `PATCH` em outras rotas ou `POST` em outras rotas retorna `405 Method Not Allowed`.
 - **Rate limit:**
@@ -91,6 +91,14 @@ Verifica disponibilidade de data/horário e estoque livre por brinquedo.
 Lista o catálogo de brinquedos e quantidade total de estoque.
 
 ---
+
+### Agenda — Escala de equipe (`agenda:write`)
+
+#### `POST /api/muse/agenda/equipe`
+Escala um monitor na equipe de um evento, ou atualiza o papel/hora de uma escala existente. Escrita estreita: só toca `EventAssignment` — não apaga outras escalas nem altera outros campos do evento. Idempotente por evento+monitor+dia.
+- **Body JSON:** `{ eventoCodigo: "#1217" }` ou `{ eventoId }`; monitor por `{ monitorId }` ou `{ nome }` exato do cadastro; `papel`: `monitor` (padrão) ou `motorista`; `dia` opcional (`YYYY-MM-DD`, para eventos multi-dia; omitido vale para o evento todo); `horaChegadaGalpao` opcional (`HH:MM`).
+- Monitor desqualificado, nome ambíguo/inexistente, evento inexistente ou papel/dia/hora inválidos retornam `400`.
+- **Resposta `201`** (escala criada) ou **`200`** (já existia; `atualizado: true` quando papel/hora mudaram): `{ jaExistia, atualizado, escala: { id, eventoId, eventoCodigo, monitorId, monitorNome, papel, dia, horaChegadaGalpao } }`
 
 ### Financeiro — Leitura (`finance:read`)
 
@@ -239,7 +247,7 @@ Lança recebimentos de clientes por evento, em lote (máx. 20 eventos, 24 parcel
 
 - `400`: parâmetros inválidos, data/valor inválidos ou formato de arquivo não suportado.
 - `401`: chave ausente, inválida ou enviada na URL.
-- `403`: chave válida, mas sem o escopo exigido pela rota (`agenda:read`, `finance:read` ou `finance:write`).
+- `403`: chave válida, mas sem o escopo exigido pela rota (`agenda:read`, `agenda:write`, `finance:read` ou `finance:write`).
 - `404`: evento ou gasto não encontrado.
 - `405`: método HTTP não permitido nesta rota.
 - `409`: possível comprovante/gasto/pagamento de monitor/recebimento duplicado (use `forcarDuplicado: true` apenas após confirmação).

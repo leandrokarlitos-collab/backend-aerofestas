@@ -75,14 +75,16 @@ router.use((req, res, next) => {
 router.get('/status', (req, res) => {
     res.json({
         ok: true,
-        mode: req.museScopes.has('finance:write') ? 'read+finance-write' : 'read-only',
+        mode: (req.museScopes.has('finance:write') || req.museScopes.has('agenda:write'))
+            ? ['read', req.museScopes.has('finance:write') ? 'finance-write' : null, req.museScopes.has('agenda:write') ? 'agenda-write' : null].filter(Boolean).join('+')
+            : 'read-only',
         scopes: Array.from(req.museScopes),
         timezone: 'America/Sao_Paulo',
         serverTime: new Date().toISOString()
     });
 });
 
-// ---------------- AGENDA (SOMENTE LEITURA) ----------------
+// ---------------- AGENDA (LEITURA + ESCRITA ESTREITA DE EQUIPE) ----------------
 
 router.get('/agenda', requireMuseScope('agenda:read'), async (req, res, next) => {
     try {
@@ -108,6 +110,21 @@ router.get('/agenda/:id', requireMuseScope('agenda:read'), async (req, res, next
         return handleMuseRouteError(err, res, next);
     }
 });
+
+
+router.post(
+    '/agenda/equipe',
+    requireMuseScope('agenda:write'),
+    museWriteLimiter,
+    async (req, res, next) => {
+        try {
+            const result = await MuseService.upsertEventAssignmentFromMuse({ payload: req.body || {} });
+            res.status(result.jaExistia ? 200 : 201).json(result);
+        } catch (err) {
+            handleMuseRouteError(err, res, next);
+        }
+    }
+);
 
 router.get('/disponibilidade', requireMuseScope('agenda:read'), async (req, res, next) => {
     try {
